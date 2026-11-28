@@ -4,7 +4,7 @@
     "packages": [
         {
             "name": "chipmunk.chipmunkmod",
-            "version": "0.3.0",
+            "version": "0.3.1",
             "scriptMainUnstable": true,
             "description": "ChipmunkMod for MCraft: client commands, custom chat, rainbow name, self care, command loops and bot validation",
             "author": "futuresearchapi",
@@ -37,7 +37,7 @@
                     "label": "Custom chat",
                     "type": "toggle",
                     "default": true,
-                    "hint": "Send chat through tellraw so it can be styled (needs command access)"
+                    "hint": "Send chat through tellraw so it can be styled. Long formats need the command core (.core on)"
                 },
                 "customChatOnlyWhenNecessary": {
                     "label": "Custom chat only when necessary",
@@ -49,7 +49,7 @@
                     "label": "Custom chat format (JSON)",
                     "type": "input",
                     "default": "",
-                    "hint": "JSON text component. MESSAGE and USERNAME are placeholders. Empty = built-in ChipmunkMod format"
+                    "hint": "JSON text component. MESSAGE and USERNAME are placeholders. Empty = built-in ChipmunkMod format. Keep it small: a tellraw command may only be 256 characters, longer ones are split or need the core"
                 },
                 "musicNoteRate": {
                     "label": "Music notes per second",

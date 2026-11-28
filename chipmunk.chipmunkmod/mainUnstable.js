@@ -52,27 +52,22 @@ const LEGACY_FORMATS = {
   o: 'italic',
 }
 
+/**
+ * Kept small on purpose: the whole `/tellraw @a <json>` has to fit in a chat command, and every
+ * server drops commands longer than 256 characters. Long formats need the command core.
+ */
 const DEFAULT_CUSTOM_CHAT_FORMAT = [
   { text: '[', color: 'dark_gray' },
-  {
-    text: 'ChipmunkMod',
-    color: 'green',
-    hoverEvent: {
-      action: 'show_text',
-      contents: { text: "Click here to open the ChipmunkMod source code (chayapak's fork)", color: 'green' },
-    },
-    clickEvent: { action: 'open_url', value: 'https://code.chipmunk.land/ChomeNS/chipmunkmod' },
-  },
-  { text: '] ', color: 'dark_gray' },
   { selector: '@s', color: 'green' },
-  { text: ' › ', color: 'dark_gray' },
-  {
-    text: 'MESSAGE',
-    color: 'gray',
-    hoverEvent: { action: 'show_text', contents: { text: 'Click here to copy the message to your clipboard', color: 'green' } },
-    clickEvent: { action: 'copy_to_clipboard', value: 'MESSAGE' },
-  },
+  { text: '] ', color: 'dark_gray' },
+  { text: 'MESSAGE', color: 'gray' },
 ]
+
+/** Vanilla reads chat commands with readUtf(256); longer ones kill the connection. */
+const MAX_SERVER_COMMAND_LENGTH = 256
+
+/** The 256 counts the packet string, which still has its leading slash. */
+const commandFits = (command) => command.length + 1 <= MAX_SERVER_COMMAND_LENGTH
 
 const URL_PATTERN = /((?:https?:\/\/|www\.)[-a-zA-Z0-9@:%._+~#=]{1,256}\.[a-zA-Z0-9()]{1,63}\b(?:[-a-zA-Z0-9@:%_+.~#?&/=]*))/gi
 
@@ -115,6 +110,7 @@ const createState = () => ({
     displayName: null,
     startHue: 0,
   },
+  tooLongWarned: false,
   customChat: {
     tellrawBlocked: false,
     warned: false,
@@ -531,11 +527,22 @@ const sendPlainChat = (message) => {
 }
 
 /** Queue a server command (without the leading slash). */
+const warnCommandTooLong = (length) => {
+  if (state.tooLongWarned) return
+  state.tooLongWarned = true
+  printError(`A ${length}-character command was not sent: servers only accept 256 characters and answer longer ones by disconnecting you.`)
+}
+
 const sendCommand = (command) => {
-  if (!command) return
+  if (!command) return false
+  if (!commandFits(command)) {
+    warnCommandTooLong(command.length + 1)
+    return false
+  }
   state.commandQueue.push(command)
   if (state.commandQueue.length > 100) state.commandQueue.shift()
   drainCommandQueue()
+  return true
 }
 
 const drainCommandQueue = () => {
@@ -606,18 +613,68 @@ const shouldSendCustomChat = (message) => {
   return true
 }
 
-/** @param {string} message */
-const sendCustomChat = (message) => {
+const buildTellrawCommand = (format, message) => {
   const bot = getBot()
-  const styledMessage = parseLegacyText(message)
-  const component = renderFormat(getCustomChatFormat(), {
-    message: styledMessage,
+  const component = renderFormat(format, {
+    message: parseLegacyText(message),
     username: bot?.username ?? '',
     rawMessage: message,
   })
+  return `tellraw @a ${JSON.stringify(component)}`
+}
+
+/**
+ * Split a message into pieces whose tellraw command still fits in a chat command. Returns null when
+ * the format alone is already too long (that needs the command core).
+ * @param {any} format
+ * @param {string} message
+ * @returns {string[] | null}
+ */
+const splitForTellraw = (format, message) => {
+  const chunks = []
+  let rest = message
+  while (rest.length > 0) {
+    let take = Math.min(rest.length, MAX_SERVER_COMMAND_LENGTH)
+    while (take > 0 && !commandFits(buildTellrawCommand(format, rest.slice(0, take)))) take--
+    if (take === 0) return null
+    chunks.push(rest.slice(0, take))
+    rest = rest.slice(take)
+  }
+  return chunks
+}
+
+/** @param {string} message */
+const sendCustomChat = (message) => {
+  const format = getCustomChatFormat()
+  const full = buildTellrawCommand(format, message)
+
+  // The command core has no 256-character limit, so use it when it is running (needs creative + op).
+  if (state.core.enabled && state.core.ready && state.core.blocks.length && coreCanUse()) {
+    if (coreRun(full)) {
+      state.customChat.pending = null
+      return
+    }
+  }
 
   state.customChat.pending = { message, until: Date.now() + 3000 }
-  sendCommand(`tellraw @a ${JSON.stringify(component)}`)
+  if (commandFits(full)) {
+    sendCommand(full)
+    return
+  }
+
+  // Too long for one command: send it in pieces instead of letting the server drop the connection.
+  const chunks = splitForTellraw(format, message)
+  if (!chunks) {
+    state.customChat.pending = null
+    if (!state.customChat.warned) {
+      state.customChat.warned = true
+      printError('Your custom chat format is too long for a chat command. Run .core on (creative + op) to send it, or shorten .customchat format.')
+    }
+    sendPlainChat(message)
+    return
+  }
+
+  for (const chunk of chunks) sendCommand(buildTellrawCommand(format, chunk))
 }
 
 /** @param {string} text */
@@ -2553,13 +2610,14 @@ const patchedChat = function (message, ...args) {
     return
   }
 
-  if (shouldSendCustomChat(message)) {
-    sendCustomChat(message)
+  // Attestation has to carry the real chat message, so it wins over custom chat when enabled.
+  if (getBoolSetting('chatAttestation', false) && !message.startsWith('/')) {
+    void sendAttestedChat(message)
     return
   }
 
-  if (getBoolSetting('chatAttestation', false) && !message.startsWith('/')) {
-    void sendAttestedChat(message)
+  if (shouldSendCustomChat(message)) {
+    sendCustomChat(message)
     return
   }
 

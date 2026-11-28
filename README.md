@@ -93,6 +93,29 @@ you for spam; notes past that budget are dropped and `.music status` says how ma
 
 Not ported: MIDI songs, the song queue, and the action-bar progress display.
 
+## Custom chat and the 256-character limit
+
+Custom chat works by sending `/tellraw @a <json>`, and a server reads every chat command with a
+256-character cap. Send it longer and the packet no longer decodes — the server answers with
+`Internal Exception: … DecoderException: Failed to decode packet 'serverbound/minecraft:chat_command_signed'`
+and drops the connection, which is what the first version of this port did with its oversized
+built-in format.
+
+So:
+
+* the built-in format is deliberately small (`[<your name>] message` with colours, roughly 130
+  characters of JSON), so normal messages fit;
+* if a message would overflow, it is **split across several tellraws**, each one verified to be
+  inside the limit before it is queued, and nothing is lost;
+* if the *format itself* is too big for a command, `.core on` sends the tellraw through the command
+  core instead, which has no such limit — that is how the Fabric mod does it, and how you use a
+  format with hover events and click events;
+* `sendCommand` refuses anything over 256 characters outright, with a warning, instead of letting the
+  server disconnect you.
+
+Attestation takes priority over custom chat when both are on: a signature has to be attached to the
+real chat message, and a tellraw command carries none.
+
 ## The command core
 
 Minecraft chat caps a message at 256 characters, which is why the Fabric mod writes commands into
@@ -153,7 +176,7 @@ oversized packets. **This is deliberate — see below.**
 | ChipmunkMod (Fabric)                      | MCraft port                                                                 |
 | ----------------------------------------- | --------------------------------------------------------------------------- |
 | Client command framework (`.` prefix)      | ✅ `.` prefix, `.prefix` to change it, `.help` to list                      |
-| `CustomChat` (tellraw chat, `&` codes)     | ✅ `.customchat`, legacy colours + hex, URL linkifying, auto-fallback        |
+| `CustomChat` (tellraw chat, `&` codes)     | ✅ `.customchat`, legacy colours + hex, URL linkifying, splitting and core   |
 | `RainbowName`                             | ✅ `.rainbowname enabled/setName` (team prefix + essentials nick)            |
 | `SelfCare` (op / gamemode / cspy / skin / prefix) | ✅ `.selfcare`, `autoskin`, `autoprefix` and mod settings            |
 | `CommandLoopManager` / `.cloop`           | ✅ `.cloop add/remove/clear/list`                                            |
