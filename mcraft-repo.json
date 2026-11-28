@@ -1,0 +1,126 @@
+{
+    "name": "ChipmunkMod for MCraft",
+    "description": "Ports of ChipmunkMod (the chipmunk.land Fabric client mod) to the MCraft web client.",
+    "packages": [
+        {
+            "name": "chipmunk.chipmunkmod",
+            "version": "0.1.0",
+            "scriptMainUnstable": true,
+            "description": "ChipmunkMod for MCraft: client commands, custom chat, rainbow name, self care, command loops and bot validation",
+            "author": "futuresearchapi",
+            "settings": {
+                "commandPrefix": {
+                    "label": "Client command prefix",
+                    "type": "input",
+                    "default": ".",
+                    "hint": "Type this in chat to run client commands, e.g. \".help\""
+                },
+                "commandInterval": {
+                    "label": "Command interval (ms)",
+                    "type": "input",
+                    "default": "100",
+                    "hint": "Minimum delay between commands this mod sends"
+                },
+                "customChatEnabled": {
+                    "label": "Custom chat",
+                    "type": "toggle",
+                    "default": true,
+                    "hint": "Send chat through tellraw so it can be styled (needs command access)"
+                },
+                "customChatOnlyWhenNecessary": {
+                    "label": "Custom chat only when necessary",
+                    "type": "toggle",
+                    "default": false,
+                    "hint": "Use plain chat when the message has no special characters"
+                },
+                "customChatFormat": {
+                    "label": "Custom chat format (JSON)",
+                    "type": "input",
+                    "default": "",
+                    "hint": "JSON text component. MESSAGE and USERNAME are placeholders. Empty = built-in ChipmunkMod format"
+                },
+                "rainbowInterval": {
+                    "label": "Rainbow name interval (ms)",
+                    "type": "input",
+                    "default": "100"
+                },
+                "selfCareOp": {
+                    "label": "Self care: op",
+                    "type": "toggle",
+                    "default": true
+                },
+                "selfCareGameMode": {
+                    "label": "Self care: gamemode",
+                    "type": "toggle",
+                    "default": true
+                },
+                "selfCareCspy": {
+                    "label": "Self care: CommandSpy",
+                    "type": "toggle",
+                    "default": true
+                },
+                "autoSkinUsername": {
+                    "label": "Auto skin username",
+                    "type": "input",
+                    "default": "off",
+                    "hint": "Re-applies /skin <username> in the background, or \"off\""
+                },
+                "autoPrefix": {
+                    "label": "Auto prefix",
+                    "type": "input",
+                    "default": "off",
+                    "hint": "Re-applies /prefix <prefix> in the background, or \"off\""
+                },
+                "hbotKey": {
+                    "label": "hbot validation key",
+                    "type": "input",
+                    "inputType": "password",
+                    "default": "",
+                    "hint": "Required only for \".validate hbot\""
+                },
+                "sbotKey": {
+                    "label": "sbot validation key",
+                    "type": "input",
+                    "inputType": "password",
+                    "default": "",
+                    "hint": "Required only for \".validate sbot\""
+                },
+                "chomensKey": {
+                    "label": "ChomeNS bot validation key",
+                    "type": "input",
+                    "inputType": "password",
+                    "default": "",
+                    "hint": "Required only for \".validate chomens\""
+                },
+                "nitoriKey": {
+                    "label": "nitori validation key",
+                    "type": "input",
+                    "inputType": "password",
+                    "default": "",
+                    "hint": "Required only for \".validate nitori\""
+                },
+                "qilkKey": {
+                    "label": "qilk validation key",
+                    "type": "input",
+                    "inputType": "password",
+                    "default": "",
+                    "hint": "Required only for \".validate qilk\""
+                },
+                "nbotKey": {
+                    "label": "nbot validation key",
+                    "type": "input",
+                    "inputType": "password",
+                    "default": "",
+                    "hint": "Required only for \".validate nbot\""
+                },
+                "kittycorpKey": {
+                    "label": "kittycorp validation key",
+                    "type": "input",
+                    "inputType": "password",
+                    "default": "",
+                    "hint": "Required only for \".validate kittycorp\""
+                }
+            }
+        }
+    ]
+}
