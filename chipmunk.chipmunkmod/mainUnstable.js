@@ -59,22 +59,22 @@ const LEGACY_FORMATS = {
  * chat is sent through the command core; without the core it falls back to plain chat.
  */
 const DEFAULT_CUSTOM_CHAT_FORMAT = [
-  { text: '[', color: 'dark_gray' },
+  { text: '[', color: 'gray' },
   {
-    text: 'ChipmunkMod',
-    color: 'green',
+    text: 'SkidMod',
+    color: 'red',
     hoverEvent: {
       action: 'show_text',
-      contents: { text: "Click here to open the ChipmunkMod source code (chayapak's fork)", color: 'green' },
+      contents: { text: "Click here to open the SkidMor source code", color: 'green' },
     },
-    clickEvent: { action: 'open_url', value: 'https://code.chipmunk.land/ChomeNS/chipmunkmod' },
+    clickEvent: { action: 'open_url', value: 'https://sus.red/SkidMod' },
   },
-  { text: '] ', color: 'dark_gray' },
-  { selector: '@s', color: 'green' },
+  { text: '] ', color: 'gray' },
+  { selector: '@s', color: 'dark_blue' },
   { text: ' › ', color: 'dark_gray' },
   {
     text: 'MESSAGE',
-    color: 'gray',
+    color: 'dark_gray',
     hoverEvent: { action: 'show_text', contents: { text: 'Click here to copy the message to your clipboard', color: 'green' } },
     clickEvent: { action: 'copy_to_clipboard', value: 'MESSAGE' },
   },
