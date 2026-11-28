@@ -398,6 +398,11 @@ const renderFormat = (format, context) => {
         result.hoverEvent = renderHoverEvent(value, context, substitutes)
         continue
       }
+      if (key === 'selector' && value === '@s' && context.uuid) {
+        // CustomChatComponentRenderer.renderSelector: `@s` becomes the player's own UUID.
+        result.selector = context.uuid
+        continue
+      }
       if (Array.isArray(value)) {
         result[key] = value.map(render)
         continue
@@ -441,6 +446,57 @@ const renderFormat = (format, context) => {
     }
 
   return render(structuredClone(format))
+}
+
+/** True when two text components carry the same style, so compact() can merge them. */
+const sameComponentStyle = (a, b) => {
+  const keys = new Set([...Object.keys(a), ...Object.keys(b)])
+  keys.delete('text')
+  keys.delete('extra')
+  for (const key of keys) {
+    if (JSON.stringify(a[key]) !== JSON.stringify(b[key])) return false
+  }
+  return true
+}
+
+/**
+ * Merge neighbouring text parts that share a style, like Adventure's `Component.compact()`, so the
+ * tellraw JSON stays as short as the Fabric module's.
+ * @param {any} component
+ * @returns {any}
+ */
+const compactComponent = (component) => {
+  if (Array.isArray(component)) {
+    /** @type {any[]} */
+    const result = []
+    for (const child of component) {
+      const node = compactComponent(child)
+      if (Array.isArray(node)) {
+        result.push(...node)
+        continue
+      }
+      if (node === undefined || node === null) continue
+      const last = result.at(-1)
+      if (
+        last && typeof last === 'object' && typeof node === 'object'
+        && typeof last.text === 'string' && typeof node.text === 'string'
+        && last.extra === undefined && node.extra === undefined
+        && sameComponentStyle(last, node)
+      ) {
+        last.text += node.text
+        continue
+      }
+      result.push(node)
+    }
+    return result
+  }
+  if (!component || typeof component !== 'object') return component
+  /** @type {Record<string, any>} */
+  const result = {}
+  for (const [key, value] of Object.entries(component)) {
+    result[key] = key === 'extra' && Array.isArray(value) ? compactComponent(value) : value
+  }
+  return result
 }
 
 /**
@@ -623,22 +679,39 @@ const isUnnecessaryCustomChat = (message) => {
 }
 
 /** @param {string} message */
+/**
+ * CustomChat.shouldUsePlayerChat: plain player chat when custom chat is off, when the message needs no
+ * formatting, or when the player cannot use game master blocks (so no command blocks either).
+ * @param {string} message
+ */
 const shouldSendCustomChat = (message) => {
   if (!getBoolSetting('customChatEnabled', true)) return false
   if (state.customChat.tellrawBlocked) return false
   if (message.startsWith('/')) return false
   if (isUnnecessaryCustomChat(message)) return false
+  if (!canUseGameMasterBlocks()) return false
   return true
 }
 
+/**
+ * Kaboom needs the namespaced command; `KaboomLogic`/`KaboomCheck` treat a tree with `extras:prefix`
+ * (or `minecraft:op`) as Kaboom.
+ */
+const isKaboomServer = () =>
+  Boolean(state.serverCommands && (state.serverCommands.has('extras:prefix') || state.serverCommands.has('minecraft:op')))
+
+/** @returns {string} the player's own UUID, the way CustomChat passes `player.getStringUUID()` */
+const getOwnUuid = () => String(getBot()?.player?.uuid ?? getBot()?.entity?.uuid ?? '')
+
 const buildTellrawCommand = (format, message) => {
   const bot = getBot()
-  const component = renderFormat(format, {
+  const component = compactComponent(renderFormat(format, {
     message: parseLegacyText(message),
     username: bot?.username ?? '',
+    uuid: getOwnUuid(),
     rawMessage: message,
-  })
-  return `tellraw @a ${JSON.stringify(component)}`
+  }))
+  return `${isKaboomServer() ? 'minecraft:tellraw' : 'tellraw'} @a ${JSON.stringify(component)}`
 }
 
 /**
@@ -678,13 +751,15 @@ const sendCustomChat = (message) => {
   const format = getCustomChatFormat()
   const full = buildTellrawCommand(format, message)
 
-  // Like the Fabric mod, custom chat goes through the core whenever it is available: no chat
-  // message, no 256-character limit, and any format fits.
-  if (state.core.enabled && coreCanUse() && coreRun(full)) {
+  // CustomChat.chat(): the core carries the tellraw, so the format may be any length and nothing goes
+  // out as a chat message.
+  if (coreRun(full)) {
     state.customChat.pending = null
     return
   }
 
+  // The core is off or unusable (`.core off`, no creative). The Fabric mod has no such state, so fall
+  // back to the chat box instead of dropping the message.
   state.customChat.pending = { message, until: Date.now() + 3000 }
   if (commandFits(full)) {
     sendCommand(full)

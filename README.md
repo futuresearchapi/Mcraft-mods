@@ -139,28 +139,40 @@ send something longer, use `.eval`, which has the core on its API:
 
 ## Custom chat
 
-Custom chat is a `/tellraw @a <json>` command, and a server reads chat commands with a 256-character
-cap — send it longer and the packet stops decoding, which is the
-`DecoderException: Failed to decode packet 'serverbound/minecraft:chat_command_signed'` kick that
-earlier versions of this port caused.
+Custom chat is `CustomChat.java` ported line for line, with the same decisions:
 
-So custom chat goes through the command core whenever the core is available, exactly like the Fabric
-mod's `CustomChat`, which calls `CommandCore.run("tellraw @a …")`. Command blocks take commands up to
-32,767 characters, so the built-in format is ChipmunkMod's own, unchanged: `[ChipmunkMod] yourname ›
-message` with the green name, a hover and an `open_url` to the mod's source, and a hover plus
-`copy_to_clipboard` on the message. That format is far past what chat allows — around 460 characters
-before the message is added — and it works because the core carries it, not the chat box.
+* **Plain player chat** when custom chat is off, when `onlyUseWhenNecessary` is on and the message is
+  non-empty, at most 256 characters and made only of allowed chat characters, or when you cannot use
+  game master blocks (no creative and no op) — `shouldUsePlayerChat` in the Fabric mod.
+* **Through the command core** otherwise: `CommandCore.run("tellraw @a <json>")`. Nothing is sent to
+  the chat box, so the 256-character chat-command cap does not apply, and the format may be any
+  length. (Sending a longer `/tellraw` as a chat command is exactly what used to produce
+  `DecoderException: Failed to decode packet 'serverbound/minecraft:chat_command_signed'`.)
+* The command is `minecraft:tellraw` on Kaboom (detected from a command tree with `extras:prefix` or
+  `minecraft:op`, like `KaboomCheck`), plain `tellraw` elsewhere.
 
-Without the core (no creative, core turned off), it falls back in this order:
+The JSON is rendered by a port of `CustomChatComponentRenderer`, then compacted like
+`Component.compact()`:
 
-* a single `/tellraw` when the command fits in 256 characters;
-* otherwise the message is **split across several tellraws**, each verified to fit before it is
-  queued, and never cut inside a `&c`/`&x&f&f&0&0&0&0` colour code, so nothing is lost;
-* if even the format alone is too big (the built-in one is), the message is sent as plain chat, with a
-  warning — set a smaller `.customchat format` if you have no core.
+* `MESSAGE` in the format becomes the message parsed from legacy codes (`&a`, `&l`, `&x&f&f&0&0&0&0`),
+  URLs turned into blue underlined links with a "Click here to open the URL" hover, and the format
+  node's style as the fallback style;
+* `USERNAME` becomes your name, and every `MESSAGE`/`USERNAME` inside a click value is substituted
+  too, so `copy_to_clipboard: "MESSAGE"` copies what you typed;
+* an `@s` selector becomes your **UUID** (`player.getStringUUID()` in the Fabric mod), not the `@s`
+  token.
 
-`sendCommand` refuses anything over 256 characters outright rather than letting the server disconnect
-you.
+The built-in format is ChipmunkMod's own, unchanged: `[ChipmunkMod] yourname › message` with the green
+branded name, its hover and `open_url` to the mod's source, and a hover plus `copy_to_clipboard` on the
+message. It is around 460 characters before your message is added, and it works because the core
+carries it.
+
+If the core is turned off with `.core off` or cannot place a block, the Fabric mod has no equivalent
+state, so this port falls back to the chat box rather than dropping the message: a single `/tellraw`
+when it fits in 256 characters, otherwise the message is split across several tellraws (never inside a
+`&c`/`&x&f&f&0&0&0&0` code), and if even the format alone is too big it goes out as plain chat with a
+warning. `sendCommand` refuses anything over 256 characters outright rather than letting the server
+disconnect you.
 
 Attestation takes priority over custom chat when both are on: a signature has to be attached to the
 real chat message, and a tellraw command carries none.
