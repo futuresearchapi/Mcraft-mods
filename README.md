@@ -114,7 +114,9 @@ needs a redstone signal and no button is ever pressed. Nothing goes through chat
 2. That block carries `fill <row> minecraft:command_block`, so it creates the row it sits in. The
    command blocks are always-active auto blocks from the start.
 3. Commands are then written one per tick into the row's blocks in turn, exactly like
-   `CommandCore.run` + `incrementCurrentBlock`, so a burst streams out at the server's tick rate.
+   `CommandCore.run` + `incrementCurrentBlock`, so a burst streams out at the server's tick rate. A
+   core command may be up to 32,767 characters, which is the protocol's limit and the same check the
+   Fabric mod makes.
 4. `.core clear` fills the row back to air **through the core itself**, so cleanup is not a chat
    message either.
 
@@ -143,16 +145,19 @@ cap — send it longer and the packet stops decoding, which is the
 earlier versions of this port caused.
 
 So custom chat goes through the command core whenever the core is available, exactly like the Fabric
-mod's `CustomChat`, which calls `CommandCore.run("tellraw @a …")`: no chat message, no length limit,
-and any format works, including hover and click events.
+mod's `CustomChat`, which calls `CommandCore.run("tellraw @a …")`. Command blocks take commands up to
+32,767 characters, so the built-in format is ChipmunkMod's own, unchanged: `[ChipmunkMod] yourname ›
+message` with the green name, a hover and an `open_url` to the mod's source, and a hover plus
+`copy_to_clipboard` on the message. That format is far past what chat allows — around 460 characters
+before the message is added — and it works because the core carries it, not the chat box.
 
 Without the core (no creative, core turned off), it falls back in this order:
 
-* a single `/tellraw` when the command fits in 256 characters — the built-in format is kept small
-  (`[<your name>] message` with colours) so this normally works;
+* a single `/tellraw` when the command fits in 256 characters;
 * otherwise the message is **split across several tellraws**, each verified to fit before it is
-  queued, so nothing is lost;
-* if even the format alone is too big, the message is sent as plain chat, with a warning.
+  queued, and never cut inside a `&c`/`&x&f&f&0&0&0&0` colour code, so nothing is lost;
+* if even the format alone is too big (the built-in one is), the message is sent as plain chat, with a
+  warning — set a smaller `.customchat format` if you have no core.
 
 `sendCommand` refuses anything over 256 characters outright rather than letting the server disconnect
 you.

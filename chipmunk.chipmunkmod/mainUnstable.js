@@ -53,14 +53,31 @@ const LEGACY_FORMATS = {
 }
 
 /**
- * Kept small on purpose: the whole `/tellraw @a <json>` has to fit in a chat command, and every
- * server drops commands longer than 256 characters. Long formats need the command core.
+ * ChipmunkMod's own custom chat format: the `§8[§7Chat§8] §aUSERNAME§8 › §7MESSAGE` line with
+ * `Chat` renamed to `ChipmunkMod`, a hover and an open_url on the name, and a hover and
+ * copy_to_clipboard on the message. It is far past the 256-character chat limit, which is why custom
+ * chat is sent through the command core; without the core it falls back to plain chat.
  */
 const DEFAULT_CUSTOM_CHAT_FORMAT = [
   { text: '[', color: 'dark_gray' },
-  { selector: '@s', color: 'green' },
+  {
+    text: 'ChipmunkMod',
+    color: 'green',
+    hoverEvent: {
+      action: 'show_text',
+      contents: { text: "Click here to open the ChipmunkMod source code (chayapak's fork)", color: 'green' },
+    },
+    clickEvent: { action: 'open_url', value: 'https://code.chipmunk.land/ChomeNS/chipmunkmod' },
+  },
   { text: '] ', color: 'dark_gray' },
-  { text: 'MESSAGE', color: 'gray' },
+  { selector: '@s', color: 'green' },
+  { text: ' › ', color: 'dark_gray' },
+  {
+    text: 'MESSAGE',
+    color: 'gray',
+    hoverEvent: { action: 'show_text', contents: { text: 'Click here to copy the message to your clipboard', color: 'green' } },
+    clickEvent: { action: 'copy_to_clipboard', value: 'MESSAGE' },
+  },
 ]
 
 /** Vanilla reads chat commands with readUtf(256); longer ones kill the connection. */
@@ -631,12 +648,24 @@ const buildTellrawCommand = (format, message) => {
  * @param {string} message
  * @returns {string[] | null}
  */
+/** True when `text` ends in the middle of a `&`/`§` colour code, which splitting must not do. */
+const endsWithPartialColorCode = (text) => {
+  const index = Math.max(text.lastIndexOf('&'), text.lastIndexOf('§'))
+  if (index === -1) return false
+  const tail = text.slice(index + 1)
+  if (tail.length === 0) return true
+  if (tail[0] === 'x') return tail.length < 13
+  return false
+}
+
 const splitForTellraw = (format, message) => {
   const chunks = []
   let rest = message
   while (rest.length > 0) {
     let take = Math.min(rest.length, MAX_SERVER_COMMAND_LENGTH)
     while (take > 0 && !commandFits(buildTellrawCommand(format, rest.slice(0, take)))) take--
+    // Never end a part inside `&c` or `&x&f&f&0&0&0&0`: the next part would lose the colour.
+    while (take > 0 && endsWithPartialColorCode(rest.slice(0, take))) take--
     if (take === 0) return null
     chunks.push(rest.slice(0, take))
     rest = rest.slice(take)
@@ -1816,7 +1845,7 @@ const loadSongFromUrl = async (url) => {
 // place a block.
 // ---------------------------------------------------------------------------
 
-const CORE_COMMAND_LIMIT = 32000
+const CORE_COMMAND_LIMIT = 32767
 const CORE_WIDTH = 4
 /** ChipmunkMod writes one core command per tick. */
 const CORE_TICK_MS = 50
