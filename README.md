@@ -49,7 +49,7 @@ All commands run locally in the browser; only the ones that need the server send
 | `.filter ...` | Manage the player filter (see below) |
 | `.kick <player\|selector> [reason]` | Kick with the server's own `/kick` |
 | `.music play <url>` / `.music stop` / `.music status` | Play an NBS song |
-| `.core [on\|off\|status\|mode pulse\|auto\|run <command>\|clear]` | Command-block core (see below) |
+| `.core [on\|off\|status\|run <command>\|clear]` | Command-block core, on by default (see below) |
 
 Type `..anything` to send a message that literally starts with the prefix.
 
@@ -93,72 +93,72 @@ you for spam; notes past that budget are dropped and `.music status` says how ma
 
 Not ported: MIDI songs, the song queue, and the action-bar progress display.
 
-## Custom chat and the 256-character limit
-
-Custom chat works by sending `/tellraw @a <json>`, and a server reads every chat command with a
-256-character cap. Send it longer and the packet no longer decodes — the server answers with
-`Internal Exception: … DecoderException: Failed to decode packet 'serverbound/minecraft:chat_command_signed'`
-and drops the connection, which is what the first version of this port did with its oversized
-built-in format.
-
-So:
-
-* the built-in format is deliberately small (`[<your name>] message` with colours, roughly 130
-  characters of JSON), so normal messages fit;
-* if a message would overflow, it is **split across several tellraws**, each one verified to be
-  inside the limit before it is queued, and nothing is lost;
-* if the *format itself* is too big for a command, `.core on` sends the tellraw through the command
-  core instead, which has no such limit — that is how the Fabric mod does it, and how you use a
-  format with hover events and click events;
-* `sendCommand` refuses anything over 256 characters outright, with a warning, instead of letting the
-  server disconnect you.
-
-Attestation takes priority over custom chat when both are on: a signature has to be attached to the
-real chat message, and a tellraw command carries none.
-
 ## The command core
 
-Minecraft chat caps a message at 256 characters, which is why the Fabric mod writes commands into
-command blocks over `ServerboundSetCommandBlockPacket` instead. MCraft hands the mod mineflayer's
-raw client, so the same packet is one line away:
+Minecraft chat caps a message at 256 characters, which is why ChipmunkMod's `CommandCore` writes
+commands into command blocks over `ServerboundSetCommandBlockPacket` instead. The port does the same
+thing, in the same order as the Fabric mod, and it is **on by default** (the *Command core* setting,
+or `.core off`).
 
 ```js
-bot._client.write('update_command_block', { location: pos, command, mode, flags })
+bot._client.write('update_command_block', { location, command, mode: 1, flags: 4 })
 ```
 
-`.core on` therefore does what `CommandCore` does, minus the creative slot plumbing:
+`mode: 1` is a repeating (auto) command block and `flags: 4` sets it to always active, so nothing
+needs a redstone signal and no button is ever pressed. Nothing goes through chat either:
 
-1. `/fill <x> <y> <z> <x+3> <y> <z> minecraft:command_block` places a row of four blocks two blocks
-   above your head (one chat command, well under the limit).
-2. Each queued command goes to the next block **by packet**, so its length is only bounded by the
-   protocol's 32,000 characters, not by chat.
-3. The block is fired, and `.core clear` puts the area back to air.
-
-Two trigger modes:
-
-* `pulse` (default) — the block stays an impulse command block, and the core places a redstone block
-  next to it for one tick, then removes it. Every command runs exactly once, which is what you want
-  for `/data`, `/item`, `/tellraw` and other one-shot commands.
-* `auto` — the block becomes a repeating, always-active command block, so the command in it runs
-  **every tick** until it is overwritten. That is the mode ChipmunkMod's own core uses for streaming
-  work, and it is not what you want for a one-off command.
+1. The first time it is needed, the core puts **one** command block into the world the way the Fabric
+   mod's `runPlaceBlock` does — a creative-mode slot write plus a block placement, no chat command.
+   If the client cannot place a block (no room, no creative), that one `/fill` is sent as chat
+   instead; that is the only case where the core touches chat.
+2. That block carries `fill <row> minecraft:command_block`, so it creates the row it sits in. The
+   command blocks are always-active auto blocks from the start.
+3. Commands are then written one per tick into the row's blocks in turn, exactly like
+   `CommandCore.run` + `incrementCurrentBlock`, so a burst streams out at the server's tick rate.
+4. `.core clear` fills the row back to air **through the core itself**, so cleanup is not a chat
+   message either.
 
 Requirements and limits:
 
-* Creative mode and op (the server checks `canUseGameMasterBlocks` on the packet).
-* The blocks are placed where you are standing; walking more than two blocks re-places the row, so
-  the old blocks are left behind — run `.core off` before you move if you care.
-* `.core on` itself reports whether creative is detected; the `/fill` failing silently means op is
-  missing.
+* Creative mode and op: the server checks `canUseGameMasterBlocks` when the packet arrives.
+* The row is placed next to you (two blocks up by default, at the first free spot within reach), so it
+  can replace whatever was there. `.core clear` tidies up; walking to another chunk places a new row.
+* `.core status` says whether the core is on, ready, how many blocks it has, and whether the row was
+  placed by the client or by a chat fallback.
 
-Because `.core run` takes its argument from chat, it is still a 256-character argument for anything
-you type. To send something longer, use `.eval`, which has the core on its API:
+Because `.core run` takes its argument from chat, typing it is still limited to a chat message. To
+send something longer, use `.eval`, which has the core on its API:
 
 ```
 .eval api.core.run('/tellraw @a ' + 'x'.repeat(20000))
 ```
 
 `api.core` also exposes `status()`, `place()` and `clear()`.
+
+## Custom chat
+
+Custom chat is a `/tellraw @a <json>` command, and a server reads chat commands with a 256-character
+cap — send it longer and the packet stops decoding, which is the
+`DecoderException: Failed to decode packet 'serverbound/minecraft:chat_command_signed'` kick that
+earlier versions of this port caused.
+
+So custom chat goes through the command core whenever the core is available, exactly like the Fabric
+mod's `CustomChat`, which calls `CommandCore.run("tellraw @a …")`: no chat message, no length limit,
+and any format works, including hover and click events.
+
+Without the core (no creative, core turned off), it falls back in this order:
+
+* a single `/tellraw` when the command fits in 256 characters — the built-in format is kept small
+  (`[<your name>] message` with colours) so this normally works;
+* otherwise the message is **split across several tellraws**, each verified to fit before it is
+  queued, so nothing is lost;
+* if even the format alone is too big, the message is sent as plain chat, with a warning.
+
+`sendCommand` refuses anything over 256 characters outright rather than letting the server disconnect
+you.
+
+Attestation takes priority over custom chat when both are on: a signature has to be attached to the
+real chat message, and a tellraw command carries none.
 
 ## The player filter
 
@@ -184,10 +184,10 @@ oversized packets. **This is deliberate — see below.**
 | `Chat.sendChatMessage`                    | ✅ normal chat, `.say` to bypass custom chat                                 |
 | `.eval` (Lua)                             | ✅ `.eval` runs JavaScript instead, with `bot` in scope                      |
 | `.item`                                   | ✅ `/item replace` on your held hotbar slot, components included             |
-| `.music`                                  | ✅ NBS only, `playsound` instead of the command-block core                   |
+| `.music`                                  | ✅ NBS only, played with `playsound`                                         |
 | chat-attestation (separate mod)           | ✅ signing in the chat-only fallback form, key import/export                 |
 | `KaboomCheck`                             | ⚠️ not needed: tellraw failures are detected and custom chat falls back      |
-| `CommandCore` (command-block execution)   | ✅ `.core`, over `update_command_block` — see above                          |
+| `CommandCore` (command-block execution)   | ✅ `.core`: creative placement, always-active auto blocks, no redstone, no chat |
 | `.username` (change session username)     | ❌ requires a client reconnect, which an MCraft mod cannot trigger          |
 | `ChomeNSBotCommandSuggestions`            | ❌ MCraft owns the chat completion UI                                       |
 
