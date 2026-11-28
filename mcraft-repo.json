@@ -4,7 +4,7 @@
     "packages": [
         {
             "name": "chipmunk.chipmunkmod",
-            "version": "0.1.0",
+            "version": "0.2.0",
             "scriptMainUnstable": true,
             "description": "ChipmunkMod for MCraft: client commands, custom chat, rainbow name, self care, command loops and bot validation",
             "author": "futuresearchapi",
@@ -20,6 +20,18 @@
                     "type": "input",
                     "default": "100",
                     "hint": "Minimum delay between commands this mod sends"
+                },
+                "chatAttestation": {
+                    "label": "Chat attestation",
+                    "type": "toggle",
+                    "default": false,
+                    "hint": "Send chat with a chat-attestation signature ($$message$$payload). Other chat-attestation clients can verify it; clients without the mod will see the wrapper. Toggle in game with .attest enable"
+                },
+                "filterAutoKick": {
+                    "label": "Filter: kick on sight",
+                    "type": "toggle",
+                    "default": false,
+                    "hint": "When a filtered player joins, send the server's own /kick for them (needs permission). Off by default"
                 },
                 "customChatEnabled": {
                     "label": "Custom chat",
@@ -38,6 +50,12 @@
                     "type": "input",
                     "default": "",
                     "hint": "JSON text component. MESSAGE and USERNAME are placeholders. Empty = built-in ChipmunkMod format"
+                },
+                "musicNoteRate": {
+                    "label": "Music notes per second",
+                    "type": "input",
+                    "default": "18",
+                    "hint": "Cap for /playsound commands so the server does not kick you for spam (max 20)"
                 },
                 "rainbowInterval": {
                     "label": "Rainbow name interval (ms)",

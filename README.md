@@ -21,7 +21,87 @@ chipmunk.chipmunkmod/
 3. Install and enable **ChipmunkMod**.
 
 The mod activates on every server you join. Its settings (prefix, chat format, self care toggles,
-bot keys) appear in the mod's settings panel and are stored with the other MCraft options.
+attestation, bot keys) appear in the mod's settings panel and are stored with the other MCraft
+options.
+
+## Commands
+
+All commands run locally in the browser; only the ones that need the server send anything.
+
+| Command | Description |
+| --- | --- |
+| `.help [command]` | List client commands |
+| `.prefix <newPrefix>` | Change the client command prefix |
+| `.say <message>` | Send a chat message without custom chat or attestation |
+| `.cloop add <interval ms> <command>` | Loop a server command |
+| `.cloop remove <id>` / `.cloop clear` / `.cloop list` | Manage loops |
+| `.autoprefix <prefix\|off>` | Keep a `/prefix` tag applied |
+| `.autoskin <username\|off>` | Keep a `/skin` applied |
+| `.selfcare op\|gamemode\|cspy <true\|false>` | Toggle self care modules |
+| `.customchat enabled\|onlyUseWhenNecessary <true\|false>` | Configure custom chat |
+| `.customchat format <json>` | Set the chat format (JSON text component) |
+| `.rainbowname enabled <true\|false>` | Animate your name colours |
+| `.rainbowname setName <name>` | Change the rainbow display name |
+| `.validate <bot> <command>` | Send a hash-signed bot command |
+| `.attest [status\|enable\|disable\|key <base64>\|reset]` | Chat attestation (see below) |
+| `.eval <javascript>` | Evaluate JavaScript with `bot` in scope |
+| `.item <item> [count]` | Replace your held item |
+| `.filter ...` | Manage the player filter (see below) |
+| `.kick <player\|selector> [reason]` | Kick with the server's own `/kick` |
+| `.music play <url>` / `.music stop` / `.music status` | Play an NBS song |
+
+Type `..anything` to send a message that literally starts with the prefix.
+
+## Chat attestation
+
+Port of [chat-attestation](https://code.chipmunk.land/opt/chat-attestation): your chat carries an
+Ed25519 signature so other clients can tell you apart from someone impersonating your name.
+
+`.attest enable` signs every plain chat message as `$$<message>$$<payload>` — the mod's chat-only
+fallback form, with the signature, the SHA3-224 key hash, a random nonce and a 10-second expiry,
+encoded in chat-attestation's 256-codepoint alphabet. The crypto runs in the mod: Ed25519 (RFC 8032)
+and SHA3-224 are implemented in plain JS because WebCrypto has neither.
+
+* `.attest status` prints your public key (base64). Publish it in a key manifest
+  (`key_to_claims` → your username) so other chat-attestation clients mark you as verified.
+* `.attest key <base64>` imports an existing key: a 32-byte Ed25519 seed, or a PKCS#8 private key —
+  including the `chat-attestation.priv.key` file, so you keep the identity you already have there.
+* `.attest reset` throws the stored key away and generates a new one. The key lives in
+  `localStorage` under `chipmunkmod:attestation-seed`.
+
+Limits, because MCraft is not a Fabric client:
+
+* The fallback form is capped at Minecraft's 256-character chat limit, so about 161 characters of
+  message can be signed. Longer messages go out unattested (with a warning).
+* Compression (zstd) is not implemented, so the compressed form is never produced.
+* There is no verification of *incoming* attested messages: MCraft's chat has no hook to re-render a
+  line, so this cannot add the "verified by …" tag or check manifests. The mod does strip the
+  `$$…$$<payload>` wrapper from incoming lines when it can (best effort) so attested players do not
+  show up as gibberish.
+* Messages sent through custom chat (tellraw), `.say` and the bot validation commands are not
+  attested — chat-attestation only signs the chat packet, and so does this.
+
+## Music
+
+`.music play <url>` downloads an [NBS](https://opennbs.org/) file and plays it with
+`/execute as @a[tag=!nomusic,tag=!chipmunkmod_nomusic] at @s run playsound …` — the same sound
+selection, panning, volume and pitch maths as ChipmunkMod's `NBSConverter`, minus the command block.
+Notes are sent straight to the server (the command queue's spacing would ruin the timing), and the
+rate is capped by the `Music notes per second` setting (18 by default) so the server does not kick
+you for spam; notes past that budget are dropped and `.music status` says how many.
+
+Not ported: MIDI songs, the song queue, and the action-bar progress display.
+
+## The player filter
+
+`.filter` keeps a per-server blocklist in `localStorage`: players, UUIDs, IPs, a regex over names,
+and mutes, each with an optional reason — the same surface as the bot's `filter` command
+(`status`, `list`, `on`, `off`, `rescan`, `clear`, `add`, `remove`, `player`, `uuid`, `ip`, `regex`,
+`mute`, and `--all` to write to every server's list).
+
+With `Filter: kick on sight` enabled (off by default) a filtered player who joins gets the server's
+own `/kick <name> <reason>`. That is the whole enforcement: no teleport loops, no title spam, no
+oversized packets. **This is deliberate — see below.**
 
 ## What is ported
 
@@ -34,42 +114,56 @@ bot keys) appear in the mod's settings panel and are stored with the other MCraf
 | `CommandLoopManager` / `.cloop`           | ✅ `.cloop add/remove/clear/list`                                            |
 | `BotValidationUtilities` / `.validate`    | ✅ hbot, sbot, chomens, nitori, qilk, nbot, kittycorp                        |
 | `Chat.sendChatMessage`                    | ✅ normal chat, `.say` to bypass custom chat                                 |
+| `.eval` (Lua)                             | ✅ `.eval` runs JavaScript instead, with `bot` in scope                      |
+| `.item`                                   | ✅ `/item replace` on your held hotbar slot, components included             |
+| `.music`                                  | ✅ NBS only, `playsound` instead of the command-block core                   |
+| chat-attestation (separate mod)           | ✅ signing in the chat-only fallback form, key import/export                 |
 | `KaboomCheck`                             | ⚠️ not needed: tellraw failures are detected and custom chat falls back      |
 | `CommandCore` (command-block execution)   | ❌ not portable — see below                                                 |
-| `.music` (NBS/MIDI song player)           | ❌ built on CommandCore                                                     |
-| `.item`, `.eval`                          | ❌ built on CommandCore                                                     |
 | `.username` (change session username)     | ❌ requires a client reconnect, which an MCraft mod cannot trigger          |
 | `ChomeNSBotCommandSuggestions`            | ❌ MCraft owns the chat completion UI                                       |
 
-## Commands
+### `CommandCore`, and why it is still out
 
-Everything runs locally in the browser and never reaches the server unless a `.` command needs to.
+`CommandCore` does not send chat commands: it writes commands into command blocks over
+`ServerboundSetCommandBlockPacket`, refills the block area with `/fill`, and crafts creative-mode
+command-block item stacks. Its real value is carrying commands far longer than the 256-character
+chat limit, which is why `.music` used it for megabytes of titles and why the My-new-repo tools below
+leaned on it.
 
-| Command | Description |
+Every feature that only needed *chat-length* commands was moved onto `/playsound`,
+`/item replace` and friends, so the core is no longer needed for them. What remains is packet-level
+block placement, creative slot prediction and block-entity NBT writing — an MCraft mod sits at the
+mineflayer layer, where none of that exists. Rebuilding it is a project of its own, not a port.
+
+## Commands from `futuresearchapi/My-new-repo`
+
+| Command | Status |
 | --- | --- |
-| `.help [command]` | List client commands |
-| `.prefix <newPrefix>` | Change the client command prefix |
-| `.say <message>` | Send a chat message without custom chat |
-| `.cloop add <interval ms> <command>` | Loop a server command |
-| `.cloop remove <id>` / `.cloop clear` / `.cloop list` | Manage loops |
-| `.autoprefix <prefix\|off>` | Keep a `/prefix` tag applied |
-| `.autoskin <username\|off>` | Keep a `/skin` applied |
-| `.selfcare op\|gamemode\|cspy <true\|false>` | Toggle self care modules |
-| `.customchat enabled\|onlyUseWhenNecessary <true\|false>` | Configure custom chat |
-| `.customchat format <json>` | Set the chat format (JSON text component) |
-| `.rainbowname enabled <true\|false>` | Animate your name colours |
-| `.rainbowname setName <name>` | Change the rainbow display name |
-| `.validate <bot> <command>` | Send a hash-signed bot command |
+| `filter` | ✅ ported as the blocklist above, enforced with the server's own `/kick` |
+| `kick` | ⚠️ ported as `.kick`, which sends the server's `/kick` |
+| `crashchest` | ❌ not ported |
 
-Type `..anything` to send a message that literally starts with the prefix.
+`crashchest`, `kick`'s teleport and oversized-title methods, and `filter`'s punishment engine do not
+kick anyone through the server: they build a chest whose name crashes the client that opens it, or
+throw `/tp` at −20,000,000 twenty times a second, multi-megabyte title packets, `jumpscare` spam and
+floods of `tellraw` at a named player until their client disconnects. They are aimed at players, not
+at the server's moderation API, and they keep firing at anyone in the filter list regardless of who
+they are.
+
+That is a client-crash and forced-disconnect toolkit, so I did not write it into a distribution mod
+anyone can install: the harm lands on other people's game clients, and the same commands would work
+against any player on any server where you have op. The moderation-shaped parts are here (`filter`
+lists, `.kick` through the server), because those ask the server to do the kicking instead of
+attacking the client.
 
 ## How it works
 
 MCraft loads `mainUnstable.js` as an ES module at startup and hands the mod the
 [mineflayer](https://github.com/PrismarineJS/mineflayer) bot through `globalThis.bot`. The port:
 
-* wraps `bot.chat` to intercept client commands and to re-route plain chat through
-  `/tellraw @a <json>` when custom chat is enabled (the same mechanism ChipmunkMod uses);
+* wraps `bot.chat` to intercept client commands, re-route plain chat through `/tellraw @a <json>`
+  when custom chat is on, and sign it when attestation is on;
 * prints client feedback with `bot._client.emit('systemChat', …)`, the helper MCraft itself uses
   for local chat;
 * uses `bot.on('message')` to track `/skin`, `/prefix` and CommandSpy confirmations, exactly like
@@ -77,21 +171,9 @@ MCraft loads `mainUnstable.js` as an ES module at startup and hands the mod the
 * reads the server command tree from `declare_commands` to know whether `/op`, `/c`, `/skin` and
   `/prefix` exist (`ServerUtilities.serverHasCommand`);
 * queues outbound commands with a configurable delay so rainbow name and loops do not flood the
-  server, and disables a self care probe after three permission errors so an unsupported server is
-  not spammed.
+  server, and disables a self care probe after three permission errors.
 
-### Not portable, and why
-
-`CommandCore` does not send chat commands: it writes commands into command blocks over
-`ServerboundSetCommandBlockPacket`, refills the block area with `/fill`, and crafts
-creative-mode command-block item stacks. `.music`, `.item` and `.eval` all route through it because
-they need more than chat (long JSON, NBT payloads, thousands of sounds).
-
-An MCraft mod sits at the mineflayer layer, where the world is a prismarine world proxy and there is
-no creative slot prediction pipeline, no `MultiPlayerGameMode`, and no command-block block entity
-packet helpers. Reproducing it would mean hand-writing a packet-level reimplementation of the core
-plus its creative inventory handling; that is a separate project, not a port of the client features.
-The features above cover everything ChipmunkMod does through chat, which is what MCraft can do safely.
+Attestation and the filter store their state in `localStorage`; nothing leaves the browser.
 
 ## Development
 
