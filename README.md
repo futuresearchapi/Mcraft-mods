@@ -137,6 +137,20 @@ send something longer, use `.eval`, which has the core on its API:
 
 `api.core` also exposes `status()`, `place()` and `clear()`.
 
+## Rainbow name
+
+`.rainbowname` follows `RainbowName.java`: it makes your username invisible with `extras:username` and
+a string of legacy colour codes, puts you in a random team with the `@p[nbt={UUID:[I;…]}]` selector the
+Fabric mod builds, and then rewrites `minecraft:team modify <team> prefix <json>` plus
+`essentials:nick <uuid> <&#rrggbb…>` every `rainbowInterval` ms, advancing the hue by
+`360 / max(name length, 20)` per character and per frame.
+
+All of those go **through the command core**, like `CommandCore.INSTANCE.run`, for two reasons: the
+prefix JSON is roughly 400 characters and a chat command may only be 256, and a command block's
+commands never appear in chat. Turning it off reverses all of it (`essentials:nick … off`,
+`minecraft:team remove`, `extras:username <your name>`), again through the core. The interval defaults
+to 50 ms, the same as the Fabric mod's timer.
+
 ## Custom chat
 
 Custom chat is `CustomChat.java` ported line for line, with the same decisions:
@@ -194,7 +208,7 @@ oversized packets. **This is deliberate — see below.**
 | ----------------------------------------- | --------------------------------------------------------------------------- |
 | Client command framework (`.` prefix)      | ✅ `.` prefix, `.prefix` to change it, `.help` to list                      |
 | `CustomChat` (tellraw chat, `&` codes)     | ✅ `.customchat`, legacy colours + hex, URL linkifying, splitting and core   |
-| `RainbowName`                             | ✅ `.rainbowname enabled/setName` (team prefix + essentials nick)            |
+| `RainbowName`                             | ✅ `.rainbowname enabled/setName` (team prefix + essentials nick, via the core) |
 | `SelfCare` (op / gamemode / cspy / skin / prefix) | ✅ `.selfcare`, `autoskin`, `autoprefix` and mod settings            |
 | `CommandLoopManager` / `.cloop`           | ✅ `.cloop add/remove/clear/list`                                            |
 | `BotValidationUtilities` / `.validate`    | ✅ hbot, sbot, chomens, nitori, qilk, nbot, kittycorp                        |

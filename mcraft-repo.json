@@ -4,7 +4,7 @@
     "packages": [
         {
             "name": "chipmunk.chipmunkmod",
-            "version": "0.5.0",
+            "version": "0.5.1",
             "scriptMainUnstable": true,
             "description": "ChipmunkMod for MCraft: client commands, custom chat, rainbow name, self care, command loops and bot validation",
             "author": "futuresearchapi",
@@ -66,7 +66,7 @@
                 "rainbowInterval": {
                     "label": "Rainbow name interval (ms)",
                     "type": "input",
-                    "default": "100"
+                    "default": "50"
                 },
                 "selfCareOp": {
                     "label": "Self care: op",
