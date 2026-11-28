@@ -49,6 +49,7 @@ All commands run locally in the browser; only the ones that need the server send
 | `.filter ...` | Manage the player filter (see below) |
 | `.kick <player\|selector> [reason]` | Kick with the server's own `/kick` |
 | `.music play <url>` / `.music stop` / `.music status` | Play an NBS song |
+| `.core [on\|off\|status\|mode pulse\|auto\|run <command>\|clear]` | Command-block core (see below) |
 
 Type `..anything` to send a message that literally starts with the prefix.
 
@@ -92,6 +93,50 @@ you for spam; notes past that budget are dropped and `.music status` says how ma
 
 Not ported: MIDI songs, the song queue, and the action-bar progress display.
 
+## The command core
+
+Minecraft chat caps a message at 256 characters, which is why the Fabric mod writes commands into
+command blocks over `ServerboundSetCommandBlockPacket` instead. MCraft hands the mod mineflayer's
+raw client, so the same packet is one line away:
+
+```js
+bot._client.write('update_command_block', { location: pos, command, mode, flags })
+```
+
+`.core on` therefore does what `CommandCore` does, minus the creative slot plumbing:
+
+1. `/fill <x> <y> <z> <x+3> <y> <z> minecraft:command_block` places a row of four blocks two blocks
+   above your head (one chat command, well under the limit).
+2. Each queued command goes to the next block **by packet**, so its length is only bounded by the
+   protocol's 32,000 characters, not by chat.
+3. The block is fired, and `.core clear` puts the area back to air.
+
+Two trigger modes:
+
+* `pulse` (default) — the block stays an impulse command block, and the core places a redstone block
+  next to it for one tick, then removes it. Every command runs exactly once, which is what you want
+  for `/data`, `/item`, `/tellraw` and other one-shot commands.
+* `auto` — the block becomes a repeating, always-active command block, so the command in it runs
+  **every tick** until it is overwritten. That is the mode ChipmunkMod's own core uses for streaming
+  work, and it is not what you want for a one-off command.
+
+Requirements and limits:
+
+* Creative mode and op (the server checks `canUseGameMasterBlocks` on the packet).
+* The blocks are placed where you are standing; walking more than two blocks re-places the row, so
+  the old blocks are left behind — run `.core off` before you move if you care.
+* `.core on` itself reports whether creative is detected; the `/fill` failing silently means op is
+  missing.
+
+Because `.core run` takes its argument from chat, it is still a 256-character argument for anything
+you type. To send something longer, use `.eval`, which has the core on its API:
+
+```
+.eval api.core.run('/tellraw @a ' + 'x'.repeat(20000))
+```
+
+`api.core` also exposes `status()`, `place()` and `clear()`.
+
 ## The player filter
 
 `.filter` keeps a per-server blocklist in `localStorage`: players, UUIDs, IPs, a regex over names,
@@ -119,22 +164,9 @@ oversized packets. **This is deliberate — see below.**
 | `.music`                                  | ✅ NBS only, `playsound` instead of the command-block core                   |
 | chat-attestation (separate mod)           | ✅ signing in the chat-only fallback form, key import/export                 |
 | `KaboomCheck`                             | ⚠️ not needed: tellraw failures are detected and custom chat falls back      |
-| `CommandCore` (command-block execution)   | ❌ not portable — see below                                                 |
+| `CommandCore` (command-block execution)   | ✅ `.core`, over `update_command_block` — see above                          |
 | `.username` (change session username)     | ❌ requires a client reconnect, which an MCraft mod cannot trigger          |
 | `ChomeNSBotCommandSuggestions`            | ❌ MCraft owns the chat completion UI                                       |
-
-### `CommandCore`, and why it is still out
-
-`CommandCore` does not send chat commands: it writes commands into command blocks over
-`ServerboundSetCommandBlockPacket`, refills the block area with `/fill`, and crafts creative-mode
-command-block item stacks. Its real value is carrying commands far longer than the 256-character
-chat limit, which is why `.music` used it for megabytes of titles and why the My-new-repo tools below
-leaned on it.
-
-Every feature that only needed *chat-length* commands was moved onto `/playsound`,
-`/item replace` and friends, so the core is no longer needed for them. What remains is packet-level
-block placement, creative slot prediction and block-entity NBT writing — an MCraft mod sits at the
-mineflayer layer, where none of that exists. Rebuilding it is a project of its own, not a port.
 
 ## Commands from `futuresearchapi/My-new-repo`
 
@@ -143,6 +175,9 @@ mineflayer layer, where none of that exists. Rebuilding it is a project of its o
 | `filter` | ✅ ported as the blocklist above, enforced with the server's own `/kick` |
 | `kick` | ⚠️ ported as `.kick`, which sends the server's `/kick` |
 | `crashchest` | ❌ not ported |
+
+With the core in place these *could* now be rebuilt here: that is exactly what the core is for, and
+it is why the payload-building code is the part that stays out.
 
 `crashchest`, `kick`'s teleport and oversized-title methods, and `filter`'s punishment engine do not
 kick anyone through the server: they build a chest whose name crashes the client that opens it, or
@@ -162,6 +197,8 @@ attacking the client.
 MCraft loads `mainUnstable.js` as an ES module at startup and hands the mod the
 [mineflayer](https://github.com/PrismarineJS/mineflayer) bot through `globalThis.bot`. The port:
 
+* sends command block packets with `bot._client.write('update_command_block', …)` and places the
+  blocks with `/fill`, which is what makes the core possible in a browser client;
 * wraps `bot.chat` to intercept client commands, re-route plain chat through `/tellraw @a <json>`
   when custom chat is on, and sign it when attestation is on;
 * prints client feedback with `bot._client.emit('systemChat', …)`, the helper MCraft itself uses

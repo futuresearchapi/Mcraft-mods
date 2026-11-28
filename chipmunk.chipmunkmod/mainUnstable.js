@@ -133,6 +133,22 @@ const createState = () => ({
   },
   /** @type {Set<string>} */
   filterKicked: new Set(),
+  core: {
+    enabled: false,
+    ready: false,
+    /** @type {'pulse' | 'auto'} */
+    mode: 'pulse',
+    /** @type {Array<{ x: number, y: number, z: number }>} */
+    blocks: [],
+    /** @type {{ x: number, y: number, z: number } | null} */
+    origin: null,
+    index: 0,
+    /** @type {string[]} */
+    queue: [],
+    busy: false,
+    /** @type {any} */
+    timer: null,
+  },
   music: {
     playing: false,
     /** @type {any} */
@@ -1735,6 +1751,181 @@ const loadSongFromUrl = async (url) => {
 }
 
 // ---------------------------------------------------------------------------
+// command core
+//
+// ChipmunkMod's CommandCore writes commands into command blocks over
+// `update_command_block`, which has no 256-character chat limit. MCraft exposes
+// the raw mineflayer client through `bot._client`, so the same packet is
+// available here: the blocks are placed with a `/fill`, the command goes in by
+// packet, and an impulse block is fired with a redstone block next to it.
+// ---------------------------------------------------------------------------
+
+const CORE_COMMAND_LIMIT = 32000
+const CORE_WIDTH = 4
+const CORE_STEP_MS = 100
+
+const sendRawServerCommand = (command) => {
+  try {
+    state.originalChat?.call(getBot(), `/${command}`)
+  } catch (error) {
+    console.warn('[chipmunkmod] core command failed', command, error)
+  }
+}
+
+const coreCanUse = () => {
+  const bot = getBot()
+  if (!bot?.entity) return false
+  const gameMode = bot.game?.gameMode ?? bot.player?.gamemode
+  return gameMode === 'creative' || gameMode === 1
+}
+
+const coreOriginFor = (position) => ({
+  x: Math.floor(position.x),
+  y: Math.floor(position.y) + 2,
+  z: Math.floor(position.z),
+})
+
+/** The block row the core runs in, two blocks above the player. */
+const coreLayout = (origin) => {
+  const blocks = []
+  for (let i = 0; i < CORE_WIDTH; i++) blocks.push({ x: origin.x + i, y: origin.y, z: origin.z })
+  return blocks
+}
+
+const coreFillCommand = (blocks, blockName) => {
+  const first = blocks[0]
+  const last = blocks[blocks.length - 1]
+  return `fill ${first.x} ${first.y} ${first.z} ${last.x} ${last.y} ${last.z} ${blockName}`
+}
+
+const coreStatus = () => ({
+  available: coreCanUse(),
+  enabled: state.core.enabled,
+  ready: state.core.ready,
+  mode: state.core.mode,
+  blocks: state.core.blocks.length,
+  origin: state.core.origin,
+  queued: state.core.queue.length,
+})
+
+const corePlace = () => {
+  const bot = getBot()
+  const position = bot?.entity?.position
+  if (!position || !Number.isFinite(position.x)) throw new Error('The core needs a loaded world position')
+
+  const origin = coreOriginFor(position)
+  const blocks = coreLayout(origin)
+  state.core.blocks = blocks
+  state.core.origin = origin
+  state.core.index = 0
+  state.core.enabled = true
+  state.core.ready = true
+  sendCommand(coreFillCommand(blocks, 'minecraft:command_block'))
+  return blocks
+}
+
+/** Re-place the row when the player has walked away from it. */
+const coreEnsure = () => {
+  if (!state.core.enabled) return false
+  const bot = getBot()
+  const position = bot?.entity?.position
+  if (!position) return false
+  const origin = coreOriginFor(position)
+  const current = state.core.origin
+  const moved = !current ||
+    Math.abs(origin.x - current.x) > 2 ||
+    Math.abs(origin.y - current.y) > 2 ||
+    Math.abs(origin.z - current.z) > 2
+  if (moved) corePlace()
+  return true
+}
+
+const coreClear = () => {
+  if (state.core.blocks.length) {
+    sendCommand(coreFillCommand(state.core.blocks, 'minecraft:air'))
+    for (const block of state.core.blocks) sendCommand(`setblock ${block.x} ${block.y + 1} ${block.z} minecraft:air`)
+  }
+  if (state.core.timer) clearTimeout(state.core.timer)
+  state.core.blocks = []
+  state.core.origin = null
+  state.core.ready = false
+  state.core.enabled = false
+  state.core.queue = []
+  state.core.busy = false
+  state.core.timer = null
+}
+
+const coreWriteCommand = (block, command) => {
+  const bot = getBot()
+  if (!bot?._client?.write) throw new Error('This client cannot send command block packets')
+  const alwaysActive = state.core.mode === 'auto'
+  bot._client.write('update_command_block', {
+    location: block,
+    command,
+    // 1 = repeating/auto, 2 = impulse (needs redstone); flags 4 = always active
+    mode: alwaysActive ? 1 : 2,
+    flags: alwaysActive ? 4 : 0,
+  })
+}
+
+const coreDrain = () => {
+  if (state.core.busy || !state.core.enabled) return
+  const command = state.core.queue.shift()
+  if (command === undefined) return
+
+  state.core.busy = true
+  const blocks = state.core.blocks
+  const block = blocks[state.core.index % Math.max(blocks.length, 1)]
+  state.core.index++
+
+  try {
+    coreWriteCommand(block, command)
+  } catch (error) {
+    state.core.busy = false
+    printError(String(error?.message ?? error))
+    return
+  }
+
+  if (state.core.mode === 'auto') {
+    // A repeating block runs what it holds every tick until it is overwritten.
+    state.core.timer = setTimeout(() => {
+      state.core.busy = false
+      coreDrain()
+    }, CORE_STEP_MS)
+    return
+  }
+
+  // Impulse: one redstone edge runs the command exactly once.
+  const above = { x: block.x, y: block.y + 1, z: block.z }
+  sendRawServerCommand(`setblock ${above.x} ${above.y} ${above.z} minecraft:redstone_block`)
+  state.core.timer = setTimeout(() => {
+    sendRawServerCommand(`setblock ${above.x} ${above.y} ${above.z} minecraft:air`)
+    state.core.busy = false
+    coreDrain()
+  }, CORE_STEP_MS)
+}
+
+/** Run a command through the core. Works for anything the chat limit would cut. */
+const coreRun = (command) => {
+  const text = String(command ?? '').trim().replace(/^\//, '')
+  if (!text) return false
+  if (text.length > CORE_COMMAND_LIMIT) return false
+  if (!state.core.enabled) return false
+  if (!coreCanUse()) return false
+  coreEnsure()
+  state.core.queue.push(text)
+  coreDrain()
+  return true
+}
+
+const coreStop = () => {
+  if (state.core.timer) clearTimeout(state.core.timer)
+  state.core.timer = null
+  state.core.busy = false
+  state.core.queue = []
+}
+
+// ---------------------------------------------------------------------------
 // client commands
 // ---------------------------------------------------------------------------
 
@@ -1951,11 +2142,59 @@ const registerCommands = () => {
     }
   })
 
+  registerCommand('core', '.core <on|off|status|mode pulse|auto|run <command>|clear>', 'Run commands longer than chat allows through command blocks', (raw) => {
+    const [subcommand, ...rest] = raw.trim().split(/\s+/)
+    const argument = rest.join(' ').trim()
+
+    switch ((subcommand || 'status').toLowerCase()) {
+      case 'on': {
+        if (!coreCanUse()) return printError('The core needs creative mode (and op for command blocks)')
+        corePlace()
+        return printChat({ text: `Core placed ${CORE_WIDTH} command blocks above you with /fill. Requires op; .core status shows if it is running.`, color: 'green' })
+      }
+      case 'off':
+        coreClear()
+        return printChat('Core cleared')
+      case 'clear':
+        coreClear()
+        return printChat('Core cleared')
+      case 'mode': {
+        const mode = argument.toLowerCase()
+        if (mode !== 'pulse' && mode !== 'auto') return printError('Usage: .core mode pulse|auto')
+        state.core.mode = mode
+        return printChat(mode === 'pulse'
+          ? 'Core mode: pulse (impulse blocks, one redstone edge per command, runs once)'
+          : 'Core mode: auto (repeating blocks, each command runs every tick until overwritten)')
+      }
+      case 'run': {
+        if (!argument) return printError('Usage: .core run <command>')
+        if (!state.core.enabled) return printError('The core is off: run .core on first')
+        if (!coreRun(argument)) return printError('The core could not run that command')
+        return printChat({ text: `Queued for the core (${state.core.queue.length} waiting)`, color: 'gray' })
+      }
+      case 'status': {
+        const status = coreStatus()
+        printChat(`Core: ${status.enabled ? 'on' : 'off'} | mode: ${status.mode} | blocks: ${status.blocks} | queued: ${status.queued}`)
+        printChat({ text: `Creative: ${status.available ? 'yes' : 'no'} | origin: ${status.origin ? `${status.origin.x} ${status.origin.y} ${status.origin.z}` : 'none'}`, color: 'gray' })
+        return
+      }
+      default:
+        return printError('Usage: .core <on|off|status|mode pulse|auto|run <command>|clear>')
+    }
+  })
+
   registerCommand('eval', '.eval <javascript>', 'Evaluate JavaScript in this client (bot is in scope)', (raw) => {
     const code = raw.trim()
     if (!code) return printError('Usage: .eval <javascript>')
     const bot = getBot()
-    const api = { bot, state, sendCommand, printChat, settings: state.settings }
+    const api = {
+      bot,
+      state,
+      sendCommand,
+      printChat,
+      settings: state.settings,
+      core: { run: coreRun, status: coreStatus, place: corePlace, clear: coreClear },
+    }
 
     let value
     try {
@@ -2290,6 +2529,7 @@ const recordProbeFailure = (text) => {
 const onBotEnd = () => {
   stopRainbowName()
   stopMusic()
+  coreStop()
   selfCareCleanup()
   clearLoops()
   state.opKnown = false
@@ -2460,6 +2700,11 @@ export function chipmunkmodDeactivate () {
     stopMusic()
   } catch (error) {
     console.warn('[chipmunkmod] music cleanup failed', error)
+  }
+  try {
+    coreStop()
+  } catch (error) {
+    console.warn('[chipmunkmod] core cleanup failed', error)
   }
   clearLoops()
   clearTimers()

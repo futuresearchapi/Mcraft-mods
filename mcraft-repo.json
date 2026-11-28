@@ -4,7 +4,7 @@
     "packages": [
         {
             "name": "chipmunk.chipmunkmod",
-            "version": "0.2.0",
+            "version": "0.3.0",
             "scriptMainUnstable": true,
             "description": "ChipmunkMod for MCraft: client commands, custom chat, rainbow name, self care, command loops and bot validation",
             "author": "futuresearchapi",
