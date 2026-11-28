@@ -70,7 +70,7 @@ const DEFAULT_CUSTOM_CHAT_FORMAT = [
     clickEvent: { action: 'open_url', value: 'https://sus.red/SkidMod' },
   },
   { text: '] ', color: 'gray' },
-  { selector: '@s', color: 'dark_blue' },
+  { selector: '@s', color: 'red' },
   { text: ' › ', color: 'dark_gray' },
   {
     text: 'MESSAGE',
