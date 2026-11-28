@@ -398,9 +398,11 @@ const renderFormat = (format, context) => {
         result.hoverEvent = renderHoverEvent(value, context, substitutes)
         continue
       }
-      if (key === 'selector' && value === '@s' && context.uuid) {
-        // CustomChatComponentRenderer.renderSelector: `@s` becomes the player's own UUID.
-        result.selector = context.uuid
+      if (key === 'selector' && value === '@s') {
+        // CustomChatComponentRenderer.renderSelector: `@s` becomes the player's own UUID. The command
+        // core runs this from a command block where a literal `@s` is the block itself (which renders
+        // as "@" instead of your name), so fall back to the username if no UUID is known.
+        result.selector = context.uuid || context.username || value
         continue
       }
       if (Array.isArray(value)) {
@@ -701,7 +703,21 @@ const isKaboomServer = () =>
   Boolean(state.serverCommands && (state.serverCommands.has('extras:prefix') || state.serverCommands.has('minecraft:op')))
 
 /** @returns {string} the player's own UUID, the way CustomChat passes `player.getStringUUID()` */
-const getOwnUuid = () => String(getBot()?.player?.uuid ?? getBot()?.entity?.uuid ?? '')
+const UUID_PATTERN = /^[0-9a-f]{8}-?[0-9a-f]{4}-?[0-9a-f]{4}-?[0-9a-f]{4}-?[0-9a-f]{12}$/i
+
+const getOwnUuid = () => {
+  const bot = getBot()
+  const candidates = [
+    bot?.player?.uuid,
+    bot?.players?.[bot?.username]?.uuid,
+    bot?.entity?.uuid,
+    bot?._client?.uuid,
+  ]
+  for (const candidate of candidates) {
+    if (candidate && UUID_PATTERN.test(String(candidate))) return String(candidate)
+  }
+  return ''
+}
 
 const buildTellrawCommand = (format, message) => {
   const bot = getBot()
