@@ -28,7 +28,7 @@ var LEGACY_FORMATS = {
   o: "italic"
 };
 var DEFAULT_CUSTOM_CHAT_FORMAT = [
-  { text: "[", color: "gray" },
+  { text: "[", color: "dark_gray" },
   {
     text: "SkidMod",
     color: "red",
@@ -38,9 +38,9 @@ var DEFAULT_CUSTOM_CHAT_FORMAT = [
     },
     clickEvent: { action: "open_url", value: "https://sus.red/SkidMod" }
   },
-  { text: "] ", color: "gray" },
+  { text: "] ", color: "dark_gray" },
   { selector: "@s", color: "red" },
-  { text: " \u203A ", color: "gray" },
+  { text: " \u203A ", color: "dark_gray" },
   {
     text: "MESSAGE",
     color: "gray",
