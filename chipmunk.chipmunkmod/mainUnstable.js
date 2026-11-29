@@ -40,10 +40,10 @@ var DEFAULT_CUSTOM_CHAT_FORMAT = [
   },
   { text: "] ", color: "gray" },
   { selector: "@s", color: "red" },
-  { text: " \u203A ", color: "dark_gray" },
+  { text: " \u203A ", color: "gray" },
   {
     text: "MESSAGE",
-    color: "dark_gray",
+    color: "gray",
     hoverEvent: { action: "show_text", contents: { text: "Click here to copy the message to your clipboard", color: "green" } },
     clickEvent: { action: "copy_to_clipboard", value: "MESSAGE" }
   }
