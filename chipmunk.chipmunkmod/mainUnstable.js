@@ -294,6 +294,119 @@ var drainCommandQueue = () => {
   }
 };
 
+// chipmunk.chipmunkmod/src/vec.js
+var Vec3 = class _Vec3 {
+  /**
+   * @param {number} x
+   * @param {number} y
+   * @param {number} z
+   */
+  constructor(x = 0, y = 0, z = 0) {
+    this.x = x;
+    this.y = y;
+    this.z = z;
+  }
+  clone() {
+    return new _Vec3(this.x, this.y, this.z);
+  }
+  set(x, y, z) {
+    this.x = x;
+    this.y = y;
+    this.z = z;
+    return this;
+  }
+  /** vec3's mutating helpers, used by prismarine/mineflayer code. */
+  add(other) {
+    this.x += other.x;
+    this.y += other.y;
+    this.z += other.z;
+    return this;
+  }
+  subtract(other) {
+    this.x -= other.x;
+    this.y -= other.y;
+    this.z -= other.z;
+    return this;
+  }
+  multiply(other) {
+    this.x *= other.x;
+    this.y *= other.y;
+    this.z *= other.z;
+    return this;
+  }
+  divide(other) {
+    this.x /= other.x;
+    this.y /= other.y;
+    this.z /= other.z;
+    return this;
+  }
+  floor() {
+    this.x = Math.floor(this.x);
+    this.y = Math.floor(this.y);
+    this.z = Math.floor(this.z);
+    return this;
+  }
+  round() {
+    this.x = Math.round(this.x);
+    this.y = Math.round(this.y);
+    this.z = Math.round(this.z);
+    return this;
+  }
+  update(other) {
+    this.x = other.x ?? this.x;
+    this.y = other.y ?? this.y;
+    this.z = other.z ?? this.z;
+    return this;
+  }
+  /** @param {number} x @param {number} y @param {number} z */
+  offset(x = 0, y = 0, z = 0) {
+    return new _Vec3(this.x + x, this.y + y, this.z + z);
+  }
+  plus(other) {
+    return new _Vec3(this.x + other.x, this.y + other.y, this.z + other.z);
+  }
+  minus(other) {
+    return new _Vec3(this.x - other.x, this.y - other.y, this.z - other.z);
+  }
+  scaled(scalar) {
+    return new _Vec3(this.x * scalar, this.y * scalar, this.z * scalar);
+  }
+  translate(x = 0, y = 0, z = 0) {
+    this.x += x;
+    this.y += y;
+    this.z += z;
+    return this;
+  }
+  floored() {
+    return new _Vec3(Math.floor(this.x), Math.floor(this.y), Math.floor(this.z));
+  }
+  abs() {
+    return new _Vec3(Math.abs(this.x), Math.abs(this.y), Math.abs(this.z));
+  }
+  length() {
+    return Math.sqrt(this.x * this.x + this.y * this.y + this.z * this.z);
+  }
+  distanceTo(other) {
+    const dx = this.x - other.x;
+    const dy = this.y - other.y;
+    const dz = this.z - other.z;
+    return Math.sqrt(dx * dx + dy * dy + dz * dz);
+  }
+  equals(other) {
+    return this.x === other.x && this.y === other.y && this.z === other.z;
+  }
+  dot(other) {
+    return this.x * other.x + this.y * other.y + this.z * other.z;
+  }
+  toArray() {
+    return [this.x, this.y, this.z];
+  }
+  toString() {
+    return `(${this.x}, ${this.y}, ${this.z})`;
+  }
+};
+var vec = (x = 0, y = 0, z = 0) => new Vec3(x, y, z);
+
 // chipmunk.chipmunkmod/src/commandCore.js
 var CORE_TICK_MS = 50;
 var CORE_READY_MS = 75;
@@ -318,7 +431,7 @@ var moveBox = (box, x, y, z) => ({
   maxZ: box.maxZ + z
 });
 var fillCommand = (box, blockName) => `fill ${box.minX} ${box.minY} ${box.minZ} ${box.maxX} ${box.maxY} ${box.maxZ} ${blockName}`;
-var floorPos = (x, y, z) => ({ x: Math.floor(x), y: Math.floor(y), z: Math.floor(z) });
+var floorPos = (x, y, z) => vec(Math.floor(x), Math.floor(y), Math.floor(z));
 var coreCanUse = () => hasInfiniteMaterials() && canUseGameMasterBlocks();
 var coreIsKaboom = () => {
   const commands = state.serverCommands;
@@ -448,7 +561,7 @@ var coreCheck = () => {
     for (let x = box.minX; x <= box.maxX; x++) {
       for (let y = box.minY; y <= box.maxY; y++) {
         for (let z = box.minZ; z <= box.maxZ; z++) {
-          const block = bot.blockAt({ x, y, z });
+          const block = bot.blockAt(vec(x, y, z));
           if (block && CORE_BLOCK_NAMES.has(block.name)) continue;
           state.core.shouldRefill = true;
           return;
@@ -528,9 +641,9 @@ var coreAreaHasBlocks = () => {
   const box = state.core.withPos;
   if (!bot || typeof bot.blockAt !== "function" || !box) return false;
   const positions = [
-    { x: box.minX, y: box.minY, z: box.minZ },
-    { x: box.maxX, y: box.maxY, z: box.maxZ },
-    { x: box.minX + Math.floor((box.maxX - box.minX) / 2), y: box.minY, z: box.minZ }
+    vec(box.minX, box.minY, box.minZ),
+    vec(box.maxX, box.maxY, box.maxZ),
+    vec(box.minX + Math.floor((box.maxX - box.minX) / 2), box.minY, box.minZ)
   ];
   return positions.some((position) => CORE_BLOCK_NAMES.has(bot.blockAt(position)?.name));
 };
@@ -686,7 +799,7 @@ var coreFindBlockLocation = () => {
   for (let x = feet.x - 2; x <= feet.x + 2; x++) {
     for (let y = feet.y - 2; y <= feet.y + 2; y++) {
       for (let z = feet.z - 2; z <= feet.z + 2; z++) {
-        const position = { x, y, z };
+        const position = vec(x, y, z);
         if (insidePlayer(position)) continue;
         const dx = x + 0.5 - player.position.x;
         const dy = y + 0.5 - (player.position.y + Number(player.eyeHeight ?? 1.62));
@@ -697,9 +810,9 @@ var coreFindBlockLocation = () => {
         if (CORE_BLOCK_NAMES.has(block.name)) continue;
         if (block.name.includes("falling") || block.name === "sand" || block.name === "gravel") continue;
         if (block.boundingBox !== "empty") continue;
-        const below = bot.blockAt({ x, y: y - 1, z });
+        const below = bot.blockAt(vec(x, y - 1, z));
         if (!below || below.boundingBox === "empty") continue;
-        return { position, reference: { x, y: y - 1, z } };
+        return { position, reference: vec(x, y - 1, z) };
       }
     }
   }
@@ -754,7 +867,7 @@ var coreRunPlaceBlock = async (command, fallbackToChat, replaceOldBlock) => {
     await coreSetInventorySlot(windowSlot, item);
     if (oldSelectedSlot !== hotbarSlot) await bot_.setQuickBarSlot?.(hotbarSlot);
     const reference = bot_.blockAt(spot.reference);
-    const face = { x: 0, y: 1, z: 0 };
+    const face = vec(0, 1, 0);
     if (reference && typeof bot_.placeBlock === "function") {
       await bot_.placeBlock(reference, face);
     } else {
