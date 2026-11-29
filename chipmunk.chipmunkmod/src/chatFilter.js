@@ -45,7 +45,22 @@ const plainText = (jsonMsg) => {
 }
 
 /** `advMode.setCommand.success` and the mistranslated key the Fabric mod also hides. */
+const COMMAND_SET_KEYS = new Set(['advMode.setCommand.success', 'قيادة المجموعة: %s'])
+/** Servers/languages that send the line already rendered instead of as a translation key. */
 const COMMAND_SET_PATTERNS = [/^Command set: /, /^قيادة المجموعة: /]
+
+/**
+ * The message arrives as a translation key (`advMode.setCommand.success`) that MCraft
+ * resolves against the language file, so check the key itself, like the Fabric mixin.
+ * @param {any} node
+ * @returns {boolean}
+ */
+const hasTranslateKey = (node) => {
+  if (Array.isArray(node)) return node.some(hasTranslateKey)
+  if (!node || typeof node !== 'object') return false
+  if (typeof node.translate === 'string' && COMMAND_SET_KEYS.has(node.translate)) return true
+  return hasTranslateKey(node.with) || hasTranslateKey(node.extra)
+}
 
 /**
  * @param {any} jsonMsg
@@ -53,6 +68,9 @@ const COMMAND_SET_PATTERNS = [/^Command set: /, /^قيادة المجموعة: /
  */
 export const shouldHideMessage = (jsonMsg) => {
   if (isSuggestionsReply(jsonMsg)) return true
+
+  const json = jsonMsg?.json ?? jsonMsg
+  if (hasTranslateKey(json)) return true
 
   const text = plainText(jsonMsg)
   if (!text) return false
@@ -74,7 +92,11 @@ export const shouldHideMessage = (jsonMsg) => {
  */
 export const installMessageFilter = (bot) => {
   if (!bot || typeof bot.emit !== 'function') return
-  if (state.chatFilter?.installed) return
+
+  const current = state.chatFilter
+  if (current?.installed && current.bot === bot) return
+  // A reconnect creates a fresh bot; move the filter instead of leaving it on the old one.
+  if (current?.installed) uninstallMessageFilter()
 
   const original = bot.emit
   const wrapped = function (event, ...args) {
@@ -88,14 +110,16 @@ export const installMessageFilter = (bot) => {
     return original.apply(this, [event, ...args])
   }
 
-  state.chatFilter = { installed: true, originalEmit: original, wrappedEmit: wrapped }
+  state.chatFilter = { installed: true, bot, originalEmit: original, wrappedEmit: wrapped }
   bot.emit = wrapped
 }
 
-/** @param {any} bot */
+/** @param {any} [bot] */
 export const uninstallMessageFilter = (bot) => {
   const filter = state.chatFilter
-  if (!filter?.installed || !bot) return
-  if (bot.emit === filter.wrappedEmit) bot.emit = filter.originalEmit
+  if (!filter?.installed) return
+  const target = filter.bot ?? bot
+  if (!target) return
+  if (target.emit === filter.wrappedEmit) target.emit = filter.originalEmit
   state.chatFilter = null
 }

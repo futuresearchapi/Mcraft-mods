@@ -27,6 +27,8 @@ export const createState = () => ({
   serverCommands: null,
   listeners: [],
   clientListeners: [],
+  /** `customEvents` hooks for MCraft's lifecycle; kept out of `listeners` so detach does not remove them. */
+  lifecycleListeners: [],
   finished: false,
   opKnown: false,
   selfCare: {
@@ -62,7 +64,7 @@ export const createState = () => ({
   /** @type {Set<string>} */
   filterKicked: new Set(),
   /** chatFilter.js: the wrapped bot.emit that hides command-set messages. */
-  /** @type {{ installed: boolean, originalEmit: any, wrappedEmit: any } | null} */
+  /** @type {{ installed: boolean, bot: any, originalEmit: any, wrappedEmit: any } | null} */
   chatFilter: null,
   /** ChomeNSBotCommandSuggestions state */
   suggestions: {

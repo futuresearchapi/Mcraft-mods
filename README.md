@@ -64,10 +64,13 @@ Type `..anything` to send a message that literally starts with the prefix.
 Port of [chat-attestation](https://code.chipmunk.land/opt/chat-attestation): your chat carries an
 Ed25519 signature so other clients can tell you apart from someone impersonating your name.
 
-`.attest enable` signs every plain chat message as `$$<message>$$<payload>` — the mod's chat-only
-fallback form, with the signature, the SHA3-224 key hash, a random nonce and a 10-second expiry,
-encoded in chat-attestation's 256-codepoint alphabet. The crypto runs in the mod: Ed25519 (RFC 8032)
-and SHA3-224 are implemented in plain JS because WebCrypto has neither.
+`.attest enable` signs every plain chat message. Like chat-attestation itself, the default delivery is
+**plain chat plus the signed payload over its messaging channel** (`chat-attestation/v1:stream`: the
+content hash followed by the signature, SHA3-224 key hash, a random nonce and a 10-second expiry in
+the 256-codepoint alphabet). Clients with chat-attestation can verify it; clients without do not see
+anything unusual. The chat-only `$$<message>$$<payload>` fallback is opt-in through the *Chat
+attestation fallback* setting because everyone else sees that wrapper. The crypto runs in the mod:
+Ed25519 (RFC 8032) and SHA3-224 are implemented in plain JS because WebCrypto has neither.
 
 * `.attest status` prints your public key (base64). Publish it in a key manifest
   (`key_to_claims` → your username) so other chat-attestation clients mark you as verified.
@@ -84,7 +87,7 @@ Limits, because MCraft is not a Fabric client:
 * There is no verification of *incoming* attested messages: MCraft's chat has no hook to re-render a
   line, so this cannot add the "verified by …" tag or check manifests. The mod does strip the
   `$$…$$<payload>` wrapper from incoming lines when it can (best effort) so attested players do not
-  show up as gibberish.
+  show up as gibberish; that includes the `unsigned` copy MCraft actually renders.
 * Messages sent through custom chat (tellraw), `.say` and the bot validation commands are not
   attested — chat-attestation only signs the chat packet, and so does this.
 
@@ -219,9 +222,11 @@ real chat message, and a tellraw command carries none.
 `ClientPacketListenerMixin.handleSystemChat` hides a few lines in ChipmunkMod, so the port drops them
 too, before MCraft's chat sees them: the command block confirmation `Command set: …`
 (`advMode.setCommand.success`, which every command-block write produces), the rainbow nickname
-confirmations while rainbow name is on, and the ChomeNS bot's suggestion reply. The mod still receives
-and parses those messages; `bot.emit` is wrapped for `message` events, and the mod's own handlers get
-the raw message on `chipmunkmod:message`. Everything else reaches chat as usual.
+confirmations while rainbow name is on, and the ChomeNS bot's suggestion reply. The check is on the
+translation key, not the rendered English text, so it works whatever language MCraft resolves it in.
+The mod still receives and parses those messages; `bot.emit` is wrapped for `message` events, and the
+mod's own handlers get the raw message on `chipmunkmod:message`. Everything else reaches chat as
+usual. The filter moves to the new bot when MCraft reconnects and creates a fresh bot object.
 
 ## Bot command suggestions
 
@@ -265,7 +270,7 @@ oversized packets. **This is deliberate — see below.**
 | `.eval` (Lua)                             | ✅ `.eval` runs JavaScript instead, with `bot` in scope                      |
 | `.item`                                   | ✅ `/item replace` on your held hotbar slot, components included             |
 | `.music`                                  | ✅ NBS only, played with `playsound`                                         |
-| chat-attestation (separate mod)           | ✅ signing in the chat-only fallback form, key import/export                 |
+| chat-attestation (separate mod)           | ✅ signing (messaging channel + optional inline fallback), key import/export |
 | `KaboomCheck`                             | ✅ decides between always-on and redstone-pulse core packets               |
 | `CommandCore` (command-block execution)   | ✅ `.core`: 16×1×16 area, creative placement, refill, tracked commands     |
 | `.username` (change session username)     | ❌ requires a client reconnect, which an MCraft mod cannot trigger          |

@@ -60,23 +60,14 @@ export default function chipmunkmod (mod, context) {
   const customEvents = globalThis.customEvents
   if (customEvents && typeof customEvents.on === 'function') {
     const onBotCreated = () => {
-      // A fresh bot object is created per connection.
-      state.attachedBot = null
+      // A fresh bot object is created per connection; attachToBot detaches from the old one first.
       tryAttach()
     }
     customEvents.on('mineflayerBotCreated', onBotCreated)
-    state.listeners.push({
-      bot: { removeListener: (event, handler) => customEvents.removeListener?.(event, handler) },
-      event: 'mineflayerBotCreated',
-      handler: onBotCreated,
-    })
+    state.lifecycleListeners.push({ customEvents, event: 'mineflayerBotCreated', handler: onBotCreated })
     const onGameLoaded = () => tryAttach()
     customEvents.on('gameLoaded', onGameLoaded)
-    state.listeners.push({
-      bot: { removeListener: (event, handler) => customEvents.removeListener?.(event, handler) },
-      event: 'gameLoaded',
-      handler: onGameLoaded,
-    })
+    state.lifecycleListeners.push({ customEvents, event: 'gameLoaded', handler: onGameLoaded })
   }
 
   tryAttach()
@@ -103,6 +94,14 @@ export function chipmunkmodDeactivate () {
   }
   clearLoops()
   clearTimers()
+  for (const { customEvents, event, handler } of state.lifecycleListeners) {
+    try {
+      customEvents.removeListener?.(event, handler)
+    } catch (error) {
+      console.warn('[chipmunkmod] could not remove lifecycle listener', event, error)
+    }
+  }
+  state.lifecycleListeners = []
   detachFromBot()
   state.commandQueue = []
   setState(null)

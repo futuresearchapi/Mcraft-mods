@@ -13,8 +13,15 @@ export const registerAttestCommand = () => {
     switch ((subcommand || 'status').toLowerCase()) {
       case 'status': {
         const enabled = getBoolSetting('chatAttestation', false)
+        const fallback = getBoolSetting('chatAttestationFallback', false)
         const attestation = await getAttestation()
         printChat(`Chat attestation is ${enabled ? 'on' : 'off'}`)
+        printChat({
+          text: fallback
+            ? 'Delivery: inline $$message$$payload (visible to clients without the mod)'
+            : 'Delivery: plain chat + chat-attestation channel',
+          color: 'gray',
+        })
         printChat({ text: `Public key: ${bytesToBase64(attestation.publicKey)}`, color: 'gray' })
         printChat({ text: 'Publish it in a key manifest (key_to_claims) so other clients can verify you.', color: 'gray' })
         return

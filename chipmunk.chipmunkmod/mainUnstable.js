@@ -72,6 +72,8 @@ var createState = () => ({
   serverCommands: null,
   listeners: [],
   clientListeners: [],
+  /** `customEvents` hooks for MCraft's lifecycle; kept out of `listeners` so detach does not remove them. */
+  lifecycleListeners: [],
   finished: false,
   opKnown: false,
   selfCare: {
@@ -107,7 +109,7 @@ var createState = () => ({
   /** @type {Set<string>} */
   filterKicked: /* @__PURE__ */ new Set(),
   /** chatFilter.js: the wrapped bot.emit that hides command-set messages. */
-  /** @type {{ installed: boolean, originalEmit: any, wrappedEmit: any } | null} */
+  /** @type {{ installed: boolean, bot: any, originalEmit: any, wrappedEmit: any } | null} */
   chatFilter: null,
   /** ChomeNSBotCommandSuggestions state */
   suggestions: {
@@ -1483,7 +1485,7 @@ var sha3_224 = (input) => {
 var ATTESTATION_SEED_KEY = "chipmunkmod:attestation-seed";
 var ATTESTATION_PERIOD_MS = 1e4;
 var ATTESTATION_MESSAGE_LIMIT = 256;
-var ATTESTATION_FIXED_PAYLOAD_LENGTH = 91;
+var ATTESTATION_CHANNEL = "chat-attestation/v1:stream";
 var CHAT_ENCODING = (() => {
   const table = [];
   for (let codepoint = 33; codepoint < 126 && table.length < 256; codepoint++) {
@@ -1520,9 +1522,8 @@ var getAttestation = async () => {
   };
   return state.attestation;
 };
-var attestChatMessage = async (content) => {
+var buildAttestationPayload = async (content) => {
   const attestation = await getAttestation();
-  if (content.length + ATTESTATION_FIXED_PAYLOAD_LENGTH + 4 > ATTESTATION_MESSAGE_LIMIT) return null;
   const messageBytes = encoder.encode(content);
   const nonce = globalThis.crypto.getRandomValues(new Uint8Array(2));
   const expiry = bigIntToBytesBE(BigInt(Date.now() + ATTESTATION_PERIOD_MS), 8);
@@ -1535,7 +1536,20 @@ var attestChatMessage = async (content) => {
     nonce,
     expiry
   );
-  return `$$${content}$$${encodeChatPayload(payload)}`;
+  return { payload, contentHash: sha3_224(messageBytes).slice(0, 16) };
+};
+var sendPayloadOverChannel = (payload, contentHash) => {
+  const client = getBot()?._client;
+  if (!client || typeof client.write !== "function") return false;
+  try {
+    client.write("custom_payload", {
+      channel: ATTESTATION_CHANNEL,
+      data: concatBytes(contentHash, payload)
+    });
+    return true;
+  } catch (error) {
+    return false;
+  }
 };
 var warnAttestationOnce = (message) => {
   if (state.attestation.warned) return;
@@ -1544,13 +1558,16 @@ var warnAttestationOnce = (message) => {
 };
 var sendAttestedChat = async (message) => {
   try {
-    const wrapped = await attestChatMessage(message);
-    if (!wrapped) {
+    const { payload, contentHash } = await buildAttestationPayload(message);
+    const inline = getBoolSetting("chatAttestationFallback", false) ? `$$${message}$$${encodeChatPayload(payload)}` : null;
+    if (inline && inline.length > ATTESTATION_MESSAGE_LIMIT) {
       warnAttestationOnce("This message is too long to attest, sending it unattested.");
       sendPlainChat(message);
       return;
     }
-    if (getBot()) state.originalChat.call(getBot(), wrapped);
+    if (!inline) sendPayloadOverChannel(payload, contentHash);
+    const bot = getBot();
+    if (bot) state.originalChat.call(bot, inline ?? message);
   } catch (error) {
     warnAttestationOnce(`Chat attestation failed: ${error?.message ?? error}`);
     sendPlainChat(message);
@@ -1561,22 +1578,25 @@ var stripAttestationText = (text) => {
   if (!match) return text;
   return match[1] || "[attested message]";
 };
+var stripAttestationNode = (node) => {
+  if (Array.isArray(node)) {
+    for (const child of node) stripAttestationNode(child);
+    return;
+  }
+  if (!node || typeof node !== "object") return;
+  if (typeof node.text === "string") node.text = stripAttestationText(node.text);
+  if (Array.isArray(node.extra)) stripAttestationNode(node.extra);
+  if (Array.isArray(node.with)) stripAttestationNode(node.with);
+  if (node.json && node.json !== node && typeof node.json === "object") stripAttestationNode(node.json);
+};
 var stripAttestationFromMessage = (jsonMsg) => {
   try {
-    const json = jsonMsg?.json;
-    if (!json) return;
-    if (!String(jsonMsg.toString?.() ?? "").includes("$$")) return;
-    const walk = (node) => {
-      if (Array.isArray(node)) {
-        for (const child of node) walk(child);
-        return;
-      }
-      if (!node || typeof node !== "object") return;
-      if (typeof node.text === "string") node.text = stripAttestationText(node.text);
-      if (Array.isArray(node.extra)) walk(node.extra);
-      if (Array.isArray(node.with)) walk(node.with);
-    };
-    walk(json);
+    if (!jsonMsg || typeof jsonMsg !== "object") return;
+    const signed = String(jsonMsg.toString?.() ?? "");
+    const unsigned = String(jsonMsg.unsigned?.toString?.() ?? "");
+    if (!signed.includes("$$") && !unsigned.includes("$$")) return;
+    stripAttestationNode(jsonMsg);
+    stripAttestationNode(jsonMsg.unsigned);
   } catch (error) {
   }
 };
@@ -1748,9 +1768,18 @@ var plainText = (jsonMsg) => {
     return "";
   }
 };
+var COMMAND_SET_KEYS = /* @__PURE__ */ new Set(["advMode.setCommand.success", "\u0642\u064A\u0627\u062F\u0629 \u0627\u0644\u0645\u062C\u0645\u0648\u0639\u0629: %s"]);
 var COMMAND_SET_PATTERNS = [/^Command set: /, /^قيادة المجموعة: /];
+var hasTranslateKey = (node) => {
+  if (Array.isArray(node)) return node.some(hasTranslateKey);
+  if (!node || typeof node !== "object") return false;
+  if (typeof node.translate === "string" && COMMAND_SET_KEYS.has(node.translate)) return true;
+  return hasTranslateKey(node.with) || hasTranslateKey(node.extra);
+};
 var shouldHideMessage = (jsonMsg) => {
   if (isSuggestionsReply(jsonMsg)) return true;
+  const json = jsonMsg?.json ?? jsonMsg;
+  if (hasTranslateKey(json)) return true;
   const text = plainText(jsonMsg);
   if (!text) return false;
   if (COMMAND_SET_PATTERNS.some((pattern) => pattern.test(text))) return true;
@@ -1761,7 +1790,9 @@ var shouldHideMessage = (jsonMsg) => {
 };
 var installMessageFilter = (bot) => {
   if (!bot || typeof bot.emit !== "function") return;
-  if (state.chatFilter?.installed) return;
+  const current = state.chatFilter;
+  if (current?.installed && current.bot === bot) return;
+  if (current?.installed) uninstallMessageFilter();
   const original = bot.emit;
   const wrapped = function(event, ...args) {
     if (event !== "message") return original.apply(this, [event, ...args]);
@@ -1769,13 +1800,15 @@ var installMessageFilter = (bot) => {
     if (shouldHideMessage(args[0])) return false;
     return original.apply(this, [event, ...args]);
   };
-  state.chatFilter = { installed: true, originalEmit: original, wrappedEmit: wrapped };
+  state.chatFilter = { installed: true, bot, originalEmit: original, wrappedEmit: wrapped };
   bot.emit = wrapped;
 };
 var uninstallMessageFilter = (bot) => {
   const filter = state.chatFilter;
-  if (!filter?.installed || !bot) return;
-  if (bot.emit === filter.wrappedEmit) bot.emit = filter.originalEmit;
+  if (!filter?.installed) return;
+  const target = filter.bot ?? bot;
+  if (!target) return;
+  if (target.emit === filter.wrappedEmit) target.emit = filter.originalEmit;
   state.chatFilter = null;
 };
 
@@ -2521,8 +2554,13 @@ var registerAttestCommand = () => {
     switch ((subcommand || "status").toLowerCase()) {
       case "status": {
         const enabled = getBoolSetting("chatAttestation", false);
+        const fallback = getBoolSetting("chatAttestationFallback", false);
         const attestation = await getAttestation();
         printChat(`Chat attestation is ${enabled ? "on" : "off"}`);
+        printChat({
+          text: fallback ? "Delivery: inline $$message$$payload (visible to clients without the mod)" : "Delivery: plain chat + chat-attestation channel",
+          color: "gray"
+        });
         printChat({ text: `Public key: ${bytesToBase64(attestation.publicKey)}`, color: "gray" });
         printChat({ text: "Publish it in a key manifest (key_to_claims) so other clients can verify you.", color: "gray" });
         return;
@@ -3178,22 +3216,13 @@ function chipmunkmod(mod, context) {
   const customEvents = globalThis.customEvents;
   if (customEvents && typeof customEvents.on === "function") {
     const onBotCreated = () => {
-      state.attachedBot = null;
       tryAttach();
     };
     customEvents.on("mineflayerBotCreated", onBotCreated);
-    state.listeners.push({
-      bot: { removeListener: (event, handler) => customEvents.removeListener?.(event, handler) },
-      event: "mineflayerBotCreated",
-      handler: onBotCreated
-    });
+    state.lifecycleListeners.push({ customEvents, event: "mineflayerBotCreated", handler: onBotCreated });
     const onGameLoaded = () => tryAttach();
     customEvents.on("gameLoaded", onGameLoaded);
-    state.listeners.push({
-      bot: { removeListener: (event, handler) => customEvents.removeListener?.(event, handler) },
-      event: "gameLoaded",
-      handler: onGameLoaded
-    });
+    state.lifecycleListeners.push({ customEvents, event: "gameLoaded", handler: onGameLoaded });
   }
   tryAttach();
   console.log("[chipmunkmod] loaded");
@@ -3218,6 +3247,14 @@ function chipmunkmodDeactivate() {
   }
   clearLoops();
   clearTimers();
+  for (const { customEvents, event, handler } of state.lifecycleListeners) {
+    try {
+      customEvents.removeListener?.(event, handler);
+    } catch (error) {
+      console.warn("[chipmunkmod] could not remove lifecycle listener", event, error);
+    }
+  }
+  state.lifecycleListeners = [];
   detachFromBot();
   state.commandQueue = [];
   setState(null);
