@@ -5,7 +5,6 @@
 // ---------------------------------------------------------------------------
 
 /** @type {any} */
-/** @type {any} */
 export let state = null
 
 /** @param {any} value */
@@ -62,22 +61,32 @@ export const createState = () => ({
   },
   /** @type {Set<string>} */
   filterKicked: new Set(),
+  /** CommandCore state: see commandCore.js, this mirrors CommandCore.java's fields. */
   core: {
     enabled: true,
     ready: false,
-    /** @type {Array<{ x: number, y: number, z: number }>} */
-    blocks: [],
+    running: false,
+    /** ChipmunkMod's `core.relativeArea` */
+    noPos: { minX: 0, minY: 0, minZ: 0, maxX: 15, maxY: 0, maxZ: 15 },
+    /** @type {{ minX: number, minY: number, minZ: number, maxX: number, maxY: number, maxZ: number } | null} */
+    withPos: null,
     /** @type {{ x: number, y: number, z: number } | null} */
     origin: null,
-    index: 0,
+    /** @type {{ x: number, y: number, z: number } | null} */
+    block: null,
+    isSingleBlock: false,
+    alreadyFilled: false,
+    shouldRefill: false,
+    refillTries: 0,
+    runFillCommand: true,
+    logCommands: false,
     /** @type {string[]} */
     queue: [],
-    busy: false,
-    /** true when the row was placed by the client rather than by a chat /fill */
-    placed: false,
-    usedChat: false,
     /** @type {any} */
     timer: null,
+    placing: false,
+    /** @type {string | null} */
+    oldDimension: null,
   },
   music: {
     playing: false,

@@ -1,12 +1,16 @@
 //@ts-check
 import { coreRun } from './commandCore.js'
 import { getBot, hsvToHex, sendCommand } from './output.js'
-import { getNumberSetting } from './settings.js'
 import { state } from './state.js'
 import { addTimer } from './timers.js'
 
 // ---------------------------------------------------------------------------
 // rainbow name
+//
+// Port of RainbowName.java: hide the real username behind `extras:username`,
+// create a scoreboard team, and every 50 ms rewrite the team prefix with a
+// gradient and the essentials nickname with matching `&#rrggbb` colors.
+// Everything goes through the command core, so nothing shows up in chat.
 // ---------------------------------------------------------------------------
 
 const RANDOM_STYLE_CODES = '0123456789abcdefklmnorx'.split('')
@@ -18,15 +22,18 @@ const randomString = (charset, length) => {
   return result
 }
 
+/** `RandomUtilities.emptyUsername`: sixteen `&` style codes and nothing else. */
 const emptyUsername = () => {
   let result = ''
-  for (let i = 0; i < 16; i += 2) result += `&${RANDOM_STYLE_CODES[Math.floor(Math.random() * RANDOM_STYLE_CODES.length)]}`
+  for (let i = 0; i < 16; i += 2) {
+    result += `&${RANDOM_STYLE_CODES[Math.floor(Math.random() * RANDOM_STYLE_CODES.length)]}`
+  }
   return result
 }
 
 export const getPlayerUuid = () => {
   const bot = getBot()
-  return bot?.entity?.uuid ?? bot?.player?.uuid ?? ''
+  return bot?.player?.uuid ?? bot?.entity?.uuid ?? ''
 }
 
 /** `@p[nbt={UUID:[I;a,b,c,d]}]`, like `UUIDUtilities.selector`, so it also works from a command block. */
@@ -42,9 +49,8 @@ const uuidSelector = (uuid) => {
 }
 
 /**
- * Rainbow name commands run through the command core, exactly like `CommandCore.INSTANCE.run` in the
- * Fabric mod: the team prefix JSON is far longer than a chat command may be, and running them from a
- * command block means they never show up in chat. Without a core they fall back to chat commands.
+ * `CommandCore.INSTANCE.run`, with a chat fallback for when the core is not
+ * usable on this server, so rainbow name degrades instead of failing silently.
  * @param {string} command
  */
 const runRainbowCommand = (command) => {
@@ -52,6 +58,7 @@ const runRainbowCommand = (command) => {
   sendCommand(command.startsWith('minecraft:') ? command.slice('minecraft:'.length) : command)
 }
 
+/** `RainbowName.enable`. */
 export const startRainbowName = () => {
   const bot = getBot()
   if (!bot) return
@@ -62,15 +69,19 @@ export const startRainbowName = () => {
   state.rainbow.team = randomString(TEAM_ALLOWED_CHARS, 16)
   state.rainbow.startHue = 0
 
+  const uuid = getPlayerUuid()
+  const selfSelector = uuid ? uuidSelector(uuid) : '@s'
+
   // An invisible username plus a team prefix: the prefix is what everyone reads as your name.
   runRainbowCommand(`extras:username ${emptyUsername()}`)
   runRainbowCommand(`minecraft:team add ${state.rainbow.team}`)
-  runRainbowCommand(`minecraft:team join ${state.rainbow.team} ${uuidSelector(getPlayerUuid())}`)
+  runRainbowCommand(`minecraft:team join ${state.rainbow.team} ${selfSelector}`)
 
   state.rainbow.enabled = true
-  addTimer(setInterval(rainbowTick, getNumberSetting('rainbowInterval', 50, 20, 5000)))
+  addTimer(setInterval(rainbowTick, 50))
 }
 
+/** `RainbowName.disable`. */
 export const stopRainbowName = () => {
   const bot = getBot()
   state.rainbow.enabled = false
@@ -87,16 +98,18 @@ export const stopRainbowName = () => {
   state.rainbow.team = null
 }
 
+/** `RainbowName.tick`. */
 const rainbowTick = () => {
   const bot = getBot()
-  if (state.finished || !state.rainbow.enabled || !state.rainbow.team) return
-  if (!bot || !bot.entity) return
-
-  // If the core is still working through the last update there is no point queueing more.
-  if (state.core.enabled && state.core.queue.length > 4) return
+  if (state.finished) return
+  if (!bot || !bot.entity) {
+    state.rainbow.enabled = false
+    return
+  }
+  if (!state.rainbow.enabled || !state.rainbow.team) return
 
   const displayName = state.rainbow.displayName ?? bot.username ?? ''
-  const increment = (360 / Math.max(displayName.length, 20)) | 0
+  const increment = Math.trunc(360 / Math.max(displayName.length, 20))
   let hue = state.rainbow.startHue
 
   /** @type {Array<Record<string, any>>} */

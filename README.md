@@ -49,7 +49,13 @@ All commands run locally in the browser; only the ones that need the server send
 | `.filter ...` | Manage the player filter (see below) |
 | `.kick <player\|selector> [reason]` | Kick with the server's own `/kick` |
 | `.music play <url>` / `.music stop` / `.music status` | Play an NBS song |
-| `.core [on\|off\|status\|run <command>\|clear]` | Command-block core, on by default (see below) |
+| `.core run <command>` | Run a command through the command-block core |
+| `.core runTracked <command>` | Run it with track-output and print the block's `LastOutput` |
+| `.core refill` / `.core move` | Refill the core area / move it to you |
+| `.core runFillCommand <true\|false>` | Whether the core may send `/fill` |
+| `.core on\|off\|status\|clear` | MCraft extras for this port (the core is on by default) |
+| `.test` | Print `Hello, world!` |
+| `.reloadconfig` | Re-apply the core area and custom chat settings |
 
 Type `..anything` to send a message that literally starts with the prefix.
 
@@ -96,37 +102,48 @@ Not ported: MIDI songs, the song queue, and the action-bar progress display.
 ## The command core
 
 Minecraft chat caps a message at 256 characters, which is why ChipmunkMod's `CommandCore` writes
-commands into command blocks over `ServerboundSetCommandBlockPacket` instead. The port does the same
-thing, in the same order as the Fabric mod, and it is **on by default** (the *Command core* setting,
-or `.core off`).
+commands into command blocks over `ServerboundSetCommandBlockPacket` instead. The port is a direct
+port of `CommandCore.java`, down to the field names, and it is **on by default** (the *Command core*
+setting, or `.core off`).
 
-```js
-bot._client.write('update_command_block', { location, command, mode: 1, flags: 4 })
-```
+The area is ChipmunkMod's default `core.relativeArea`: **16×1×16**, chunk-aligned on X/Z, at the
+relative area's own Y, clamped into the dimension's height. It is placed next to you and re-placed
+when you change dimension or walk further than the server's simulation distance.
 
-`mode: 1` is a repeating (auto) command block and `flags: 4` sets it to always active, so nothing
-needs a redstone signal and no button is ever pressed. Nothing goes through chat either:
+1. `CommandCore.init` starts a 50 ms timer and moves the area to your chunk. Moving first queues
+   `fill <old area> air` for the old area.
+2. `refill` fills the area with `command_block`. It first tries `runPlaceBlock`: a creative-mode slot
+   write plus a block placement, with the `/fill` written into that block (mode AUTO, always
+   active) so the placed block creates the whole area and is itself replaced by it. After five
+   failed placements, or when the client cannot place a block, the `/fill` is sent as a chat command
+   — `.core runFillCommand false` disables the chat path entirely.
+3. Every tick the area is checked; any block that is not a command block makes the core refill, and
+   the replaced block is queued for `setblock … <old block state>` so nothing is destroyed.
+4. `coreRun` writes commands into the area's blocks in turn (`incrementCurrentBlock`: X, then Z, then
+   Y) over `update_command_block`:
 
-1. The first time it is needed, the core puts **one** command block into the world the way the Fabric
-   mod's `runPlaceBlock` does — a creative-mode slot write plus a block placement, no chat command.
-   If the client cannot place a block (no room, no creative), that one `/fill` is sent as chat
-   instead; that is the only case where the core touches chat.
-2. That block carries `fill <row> minecraft:command_block`, so it creates the row it sits in. The
-   command blocks are always-active auto blocks from the start.
-3. Commands are then written one per tick into the row's blocks in turn, exactly like
-   `CommandCore.run` + `incrementCurrentBlock`, so a burst streams out at the server's tick rate. A
-   core command may be up to 32,767 characters, which is the protocol's limit and the same check the
-   Fabric mod makes.
-4. `.core clear` fills the row back to air **through the core itself**, so cleanup is not a chat
-   message either.
+   ```js
+   // Kaboom: one always-on repeating block per write
+   bot._client.write('update_command_block', { location, command, mode: 1, flags: 4 })
+   // anywhere else: pulse it once, like CommandCore.run's redstone pair
+   bot._client.write('update_command_block', { location, command: '', mode: 2, flags: 0 })
+   bot._client.write('update_command_block', { location, command, mode: 2, flags: 0 })
+   ```
+
+   `mode: 1` is AUTO, `flags: 4` sets always active. A command may be up to 32,767 characters — the
+   protocol's limit and the same check the Fabric mod makes. The core is `ready` 75 ms after a move,
+   exactly like `CommandCore.move`'s scheduled task.
+5. `.core clear` (and `.core off`) fills the area back to air **through the core itself**, so cleanup
+   is not a chat message either.
+
+`KaboomCheck` is ported too: the server is Kaboom when its command tree has `extras:prefix` (with op)
+or `minecraft:op`, and that decides between the always-on and the redstone-pulse packet shapes.
 
 Requirements and limits:
 
 * Creative mode and op: the server checks `canUseGameMasterBlocks` when the packet arrives.
-* The row is placed next to you (two blocks up by default, at the first free spot within reach), so it
-  can replace whatever was there. `.core clear` tidies up; walking to another chunk places a new row.
-* `.core status` says whether the core is on, ready, how many blocks it has, and whether the row was
-  placed by the client or by a chat fallback.
+* `.core status` says whether the core is on, ready, how many blocks, queued commands, whether the
+  server is Kaboom, and where the area is.
 
 Because `.core run` takes its argument from chat, typing it is still limited to a chat message. To
 send something longer, use `.eval`, which has the core on its API:
@@ -148,8 +165,8 @@ Fabric mod builds, and then rewrites `minecraft:team modify <team> prefix <json>
 All of those go **through the command core**, like `CommandCore.INSTANCE.run`, for two reasons: the
 prefix JSON is roughly 400 characters and a chat command may only be 256, and a command block's
 commands never appear in chat. Turning it off reverses all of it (`essentials:nick … off`,
-`minecraft:team remove`, `extras:username <your name>`), again through the core. The interval defaults
-to 50 ms, the same as the Fabric mod's timer.
+`minecraft:team remove`, `extras:username <your name>`), again through the core. The timer runs every
+50 ms, the same as the Fabric mod's timer.
 
 ## Custom chat
 
@@ -181,12 +198,13 @@ branded name, its hover and `open_url` to the mod's source, and a hover plus `co
 message. It is around 460 characters before your message is added, and it works because the core
 carries it.
 
-If the core is turned off with `.core off` or cannot place a block, the Fabric mod has no equivalent
-state, so this port falls back to the chat box rather than dropping the message: a single `/tellraw`
-when it fits in 256 characters, otherwise the message is split across several tellraws (never inside a
-`&c`/`&x&f&f&0&0&0&0` code), and if even the format alone is too big it goes out as plain chat with a
-warning. `sendCommand` refuses anything over 256 characters outright rather than letting the server
-disconnect you.
+The format is this port's own, not ChipmunkMod's built-in one: see `DEFAULT_CUSTOM_CHAT_FORMAT` in
+`src/constants.js` (and the *Custom chat format* setting to override it).
+
+If the core is off (`.core off`) or cannot be used, the Fabric mod has no equivalent state, so this
+port falls back to plain chat with a one-time warning rather than dropping the message.
+`sendCommand` refuses anything over 256 characters outright rather than letting the server disconnect
+you.
 
 Attestation takes priority over custom chat when both are on: a signature has to be attached to the
 real chat message, and a tellraw command carries none.
@@ -217,8 +235,8 @@ oversized packets. **This is deliberate — see below.**
 | `.item`                                   | ✅ `/item replace` on your held hotbar slot, components included             |
 | `.music`                                  | ✅ NBS only, played with `playsound`                                         |
 | chat-attestation (separate mod)           | ✅ signing in the chat-only fallback form, key import/export                 |
-| `KaboomCheck`                             | ⚠️ not needed: tellraw failures are detected and custom chat falls back      |
-| `CommandCore` (command-block execution)   | ✅ `.core`: creative placement, always-active auto blocks, no redstone, no chat |
+| `KaboomCheck`                             | ✅ decides between always-on and redstone-pulse core packets               |
+| `CommandCore` (command-block execution)   | ✅ `.core`: 16×1×16 area, creative placement, refill, tracked commands     |
 | `.username` (change session username)     | ❌ requires a client reconnect, which an MCraft mod cannot trigger          |
 | `ChomeNSBotCommandSuggestions`            | ❌ MCraft owns the chat completion UI                                       |
 
@@ -261,15 +279,24 @@ MCraft loads `mainUnstable.js` as an ES module at startup and hands the mod the
   `SelfCare.chatMessageReceived`;
 * reads the server command tree from `declare_commands` to know whether `/op`, `/c`, `/skin` and
   `/prefix` exist (`ServerUtilities.serverHasCommand`);
-* queues outbound commands with a configurable delay so rainbow name and loops do not flood the
-  server, and disables a self care probe after three permission errors.
+* sends rainbow name, custom chat, CommandSpy and `.cloop` through the core, like
+  `CommandCore.INSTANCE.run`;
+* queues outbound chat commands with a configurable delay, and keeps each one under 256 characters.
 
 Attestation and the filter store their state in `localStorage`; nothing leaves the browser.
 
 ## Development
 
-There is no build step: the file fetched from this repository is the code that runs. Keep it a single
-ES module with no imports (bare specifiers cannot resolve inside MCraft's blob-loaded module).
+MCraft loads one file, so the mod is written as many files under `chipmunk.chipmunkmod/src/` and
+bundled with esbuild into `chipmunk.chipmunkmod/mainUnstable.js` (see `DEVELOPMENT.md`). Never edit
+the bundle by hand; CI rebuilds and commits it when `src/` changes on `main`.
+
+```bash
+npm install
+npm run build   # src/ -> mainUnstable.js
+npm test        # fake-bot smoke test
+npm run check   # fail if the committed bundle is stale
+```
 
 `mainUnstable.js` must export a default function (called with the mod definition and its settings
 proxy) and `deactivate` (called when the mod is disabled or MCraft unloads it).

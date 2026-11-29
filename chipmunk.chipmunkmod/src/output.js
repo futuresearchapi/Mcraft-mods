@@ -38,6 +38,22 @@ export const getBot = () => {
   return bot && typeof bot === 'object' ? bot : null
 }
 
+/** `LocalPlayer.hasInfiniteMaterials()`: creative mode. */
+export const hasInfiniteMaterials = () => {
+  const bot = getBot()
+  const gameMode = bot?.game?.gameMode ?? bot?.player?.gamemode
+  return gameMode === 'creative' || gameMode === 1
+}
+
+/** `LocalPlayer.canUseGameMasterBlocks()`: creative, op, or a server that gave us permission. */
+export const canUseGameMasterBlocks = () => {
+  if (hasInfiniteMaterials()) return true
+  if (state.opKnown) return true
+  const bot = getBot()
+  const opLevel = bot?.player?.opLevel ?? bot?.game?.opLevel
+  return typeof opLevel === 'number' && opLevel >= 2
+}
+
 const getBotVersionMajorMinor = () => {
   const version = String(getBot()?.version ?? '')
   const match = /^(\d+)\.(\d+)/.exec(version)

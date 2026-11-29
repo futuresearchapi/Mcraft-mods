@@ -51,7 +51,6 @@ var DEFAULT_CUSTOM_CHAT_FORMAT = [
 var MAX_SERVER_COMMAND_LENGTH = 256;
 var commandFits = (command) => command.length + 1 <= MAX_SERVER_COMMAND_LENGTH;
 var URL_PATTERN = /((?:https?:\/\/|www\.)[-a-zA-Z0-9@:%._+~#=]{1,256}\.[a-zA-Z0-9()]{1,63}\b(?:[-a-zA-Z0-9@:%_+.~#?&/=]*))/gi;
-var PERMISSION_ERROR_PATTERN = /unknown command|unknown or incomplete command|do not have permission|don't have permission|you must be (an? )?(server )?operator|no permission|not allowed to|illegal|can't use that|command not found/i;
 
 // chipmunk.chipmunkmod/src/state.js
 var state = null;
@@ -107,22 +106,32 @@ var createState = () => ({
   },
   /** @type {Set<string>} */
   filterKicked: /* @__PURE__ */ new Set(),
+  /** CommandCore state: see commandCore.js, this mirrors CommandCore.java's fields. */
   core: {
     enabled: true,
     ready: false,
-    /** @type {Array<{ x: number, y: number, z: number }>} */
-    blocks: [],
+    running: false,
+    /** ChipmunkMod's `core.relativeArea` */
+    noPos: { minX: 0, minY: 0, minZ: 0, maxX: 15, maxY: 0, maxZ: 15 },
+    /** @type {{ minX: number, minY: number, minZ: number, maxX: number, maxY: number, maxZ: number } | null} */
+    withPos: null,
     /** @type {{ x: number, y: number, z: number } | null} */
     origin: null,
-    index: 0,
+    /** @type {{ x: number, y: number, z: number } | null} */
+    block: null,
+    isSingleBlock: false,
+    alreadyFilled: false,
+    shouldRefill: false,
+    refillTries: 0,
+    runFillCommand: true,
+    logCommands: false,
     /** @type {string[]} */
     queue: [],
-    busy: false,
-    /** true when the row was placed by the client rather than by a chat /fill */
-    placed: false,
-    usedChat: false,
     /** @type {any} */
-    timer: null
+    timer: null,
+    placing: false,
+    /** @type {string | null} */
+    oldDimension: null
   },
   music: {
     playing: false,
@@ -180,6 +189,18 @@ var hsvToHex = (hue, saturation, value) => {
 var getBot = () => {
   const bot = globalThis.bot;
   return bot && typeof bot === "object" ? bot : null;
+};
+var hasInfiniteMaterials = () => {
+  const bot = getBot();
+  const gameMode = bot?.game?.gameMode ?? bot?.player?.gamemode;
+  return gameMode === "creative" || gameMode === 1;
+};
+var canUseGameMasterBlocks = () => {
+  if (hasInfiniteMaterials()) return true;
+  if (state.opKnown) return true;
+  const bot = getBot();
+  const opLevel = bot?.player?.opLevel ?? bot?.game?.opLevel;
+  return typeof opLevel === "number" && opLevel >= 2;
 };
 var getBotVersionMajorMinor = () => {
   const version = String(getBot()?.version ?? "");
@@ -249,187 +270,498 @@ var drainCommandQueue = () => {
 };
 
 // chipmunk.chipmunkmod/src/commandCore.js
-var CORE_COMMAND_LIMIT = 32767;
-var CORE_WIDTH = 4;
 var CORE_TICK_MS = 50;
-var CORE_MODE_AUTO = 1;
-var CORE_FLAGS_ALWAYS_ACTIVE = 4;
-var coreCanUse = () => {
-  const bot = getBot();
-  if (!bot?.entity) return false;
-  const gameMode = bot.game?.gameMode ?? bot.player?.gamemode;
-  return gameMode === "creative" || gameMode === 1;
+var CORE_READY_MS = 75;
+var CORE_COMMAND_LIMIT = 32767;
+var CORE_QUERY_TIMEOUT_MS = 2e3;
+var CORE_PLACE_SETTLE_MS = 50;
+var CORE_RELATIVE_AREA = { minX: 0, minY: 0, minZ: 0, maxX: 15, maxY: 0, maxZ: 15 };
+var MODE_AUTO = 1;
+var MODE_REDSTONE = 2;
+var FLAG_TRACK_OUTPUT = 1;
+var FLAG_AUTOMATIC = 4;
+var CORE_BLOCK_NAMES = /* @__PURE__ */ new Set(["command_block", "chain_command_block", "repeating_command_block"]);
+var boxLengthIsZero = (box) => box.minX === box.maxX && box.minY === box.maxY && box.minZ === box.maxZ;
+var moveBox = (box, x, y, z) => ({
+  minX: box.minX + x,
+  minY: box.minY + y,
+  minZ: box.minZ + z,
+  maxX: box.maxX + x,
+  maxY: box.maxY + y,
+  maxZ: box.maxZ + z
+});
+var fillCommand = (box, blockName) => `fill ${box.minX} ${box.minY} ${box.minZ} ${box.maxX} ${box.maxY} ${box.maxZ} ${blockName}`;
+var floorPos = (x, y, z) => ({ x: Math.floor(x), y: Math.floor(y), z: Math.floor(z) });
+var coreCanUse = () => hasInfiniteMaterials() && canUseGameMasterBlocks();
+var coreIsKaboom = () => {
+  const commands = state.serverCommands;
+  if (!commands) return false;
+  const checked = state.opKnown ? "extras:prefix" : "minecraft:op";
+  return commands.has(checked) || commands.has(`/${checked}`);
 };
+var coreIsSingleBlock = () => Boolean(state.core?.isSingleBlock);
 var coreStatus = () => ({
   available: coreCanUse(),
+  kaboom: coreIsKaboom(),
   enabled: state.core.enabled,
   ready: state.core.ready,
-  blocks: state.core.blocks.length,
+  runFillCommand: state.core.runFillCommand,
+  isSingleBlock: state.core.isSingleBlock,
+  blocks: state.core.withPos ? (state.core.withPos.maxX - state.core.withPos.minX + 1) * (state.core.withPos.maxY - state.core.withPos.minY + 1) * (state.core.withPos.maxZ - state.core.withPos.minZ + 1) : 0,
   origin: state.core.origin,
+  block: state.core.block,
+  withPos: state.core.withPos,
   queued: state.core.queue.length,
-  placed: state.core.placed
+  refillTries: state.core.refillTries
 });
-var coreFillCommand = (blocks, blockName) => {
-  const first = blocks[0];
-  const last = blocks[blocks.length - 1];
-  return `fill ${first.x} ${first.y} ${first.z} ${last.x} ${last.y} ${last.z} ${blockName}`;
-};
-var coreAreaFor = (origin) => {
-  const blocks = [];
-  for (let i = 0; i < CORE_WIDTH; i++) blocks.push({ x: origin.x + i, y: origin.y, z: origin.z });
-  return blocks;
-};
-var coreWriteCommand = (position, command) => {
+var coreWriteCommandBlock = (position, command, mode, flags) => {
   const bot = getBot();
   if (!bot?._client?.write) throw new Error("this client cannot send command block packets");
   bot._client.write("update_command_block", {
-    location: { x: Math.floor(position.x), y: Math.floor(position.y), z: Math.floor(position.z) },
+    location: floorPos(position.x, position.y, position.z),
     command,
-    mode: CORE_MODE_AUTO,
-    flags: CORE_FLAGS_ALWAYS_ACTIVE
+    mode,
+    flags
   });
 };
-var coreFindSpot = () => {
+var coreSendCommand = (position, command, trackOutput) => {
+  if (coreIsKaboom()) {
+    coreWriteCommandBlock(
+      position,
+      command,
+      MODE_AUTO,
+      (trackOutput ? FLAG_TRACK_OUTPUT : 0) | FLAG_AUTOMATIC
+    );
+    return;
+  }
+  coreWriteCommandBlock(position, "", MODE_REDSTONE, trackOutput ? FLAG_TRACK_OUTPUT : 0);
+  coreWriteCommandBlock(position, command, MODE_REDSTONE, trackOutput ? FLAG_TRACK_OUTPUT : 0);
+};
+var coreSetInventorySlot = async (slot, item) => {
   const bot = getBot();
-  const feet = bot?.entity?.position;
-  if (!feet) return null;
-  const base = bot.blockAt(feet);
-  if (!base?.position) return null;
-  const offsets = [
-    [0, 2, 0],
-    [1, 2, 0],
-    [-1, 2, 0],
-    [0, 2, 1],
-    [0, 2, -1],
-    [0, 1, 0],
-    [1, 1, 0],
-    [-1, 1, 0],
-    [0, 1, 1],
-    [0, 1, -1],
-    [2, 2, 0],
-    [-2, 2, 0],
-    [0, 2, 2],
-    [0, 2, -2]
-  ];
-  for (const [dx, dy, dz] of offsets) {
-    const position = base.position.offset(dx, dy, dz);
-    const block = bot.blockAt(position);
-    if (!block) continue;
-    if (block.name !== "air" && block.name !== "cave_air" && block.name !== "water") continue;
-    const reference = bot.blockAt(position.offset(0, -1, 0));
-    if (!reference || !reference.boundingBox) continue;
-    const face = reference.position.offset(0, 1, 0).minus(reference.position);
-    return { position, reference, face };
+  if (!bot?.creative?.setInventorySlot) return false;
+  await bot.creative.setInventorySlot(slot, item);
+  return true;
+};
+var coreBreakBlock = (position) => {
+  const bot = getBot();
+  if (!bot) return;
+  const block = bot.blockAt(floorPos(position.x, position.y, position.z));
+  if (block && typeof bot.dig === "function") {
+    void Promise.resolve(bot.dig(block)).catch(() => {
+    });
+    return;
+  }
+  bot._client?.write?.("block_dig", {
+    status: 0,
+    location: floorPos(position.x, position.y, position.z),
+    face: 1,
+    sequence: 0
+  });
+};
+var coreReloadFromConfig = () => {
+  state.core.noPos = { ...CORE_RELATIVE_AREA };
+  state.core.isSingleBlock = boxLengthIsZero(state.core.noPos);
+};
+var coreInit = () => {
+  const bot = getBot();
+  if (state.core.timer) coreCleanup();
+  if (!bot) return;
+  coreReloadFromConfig();
+  state.core.running = true;
+  state.core.timer = setInterval(coreTick, CORE_TICK_MS);
+  if (!bot.entity?.position) return;
+  coreMove(bot.entity.position);
+};
+var coreTick = () => {
+  const bot = getBot();
+  if (!bot?._client || state.finished) {
+    coreCleanup();
+    return;
+  }
+  coreReloadFromConfig();
+  coreTimeUpdate();
+};
+var coreTimeUpdate = () => {
+  if (state.core.alreadyFilled) {
+    state.core.alreadyFilled = false;
+    return;
+  }
+  coreCheck();
+  if (!state.core.shouldRefill) {
+    state.core.refillTries = 0;
+    if (!state.core.queue.length) return;
+    const commands = state.core.queue.splice(0, state.core.queue.length);
+    for (const command of commands) coreExecute(command);
+    return;
+  }
+  void coreRefill();
+  state.core.shouldRefill = false;
+};
+var coreCheck = () => {
+  if (state.core.isSingleBlock) return;
+  const bot = getBot();
+  if (!bot || !state.core.withPos || !state.core.ready) return;
+  const player = bot.entity;
+  if (!player) return;
+  const dimension = coreDimensionId();
+  if (state.core.oldDimension !== null && state.core.oldDimension !== dimension) {
+    coreMove(player.position);
+  }
+  state.core.oldDimension = dimension;
+  const box = state.core.withPos;
+  try {
+    for (let x = box.minX; x <= box.maxX; x++) {
+      for (let y = box.minY; y <= box.maxY; y++) {
+        for (let z = box.minZ; z <= box.maxZ; z++) {
+          const block = bot.blockAt({ x, y, z });
+          if (block && CORE_BLOCK_NAMES.has(block.name)) continue;
+          state.core.shouldRefill = true;
+          return;
+        }
+      }
+    }
+  } catch (error) {
+    console.warn("[chipmunkmod] error while checking if the core needs refilling", error);
+  }
+};
+var coreDimensionId = () => {
+  const bot = getBot();
+  return String(bot?.game?.dimension ?? bot?.dimension ?? "minecraft:overworld");
+};
+var coreDimensionBounds = () => {
+  const bot = getBot();
+  const minY = Number.isFinite(bot?.game?.minY) ? Number(bot.game.minY) : -64;
+  const height = Number.isFinite(bot?.game?.height) ? Number(bot.game.height) : 384;
+  return { minY, maxY: minY + height - 1 };
+};
+var coreMove = (position) => {
+  const bot = getBot();
+  if (!bot || !state.core.noPos) return;
+  if (state.core.withPos && !state.core.isSingleBlock) {
+    state.core.queue.push(fillCommand(state.core.withPos, "air"));
+  }
+  const { minY: dimMinY, maxY: dimMaxY } = coreDimensionBounds();
+  const noPos = state.core.noPos;
+  let yOffset = 0;
+  if (noPos.minY < dimMinY) yOffset = dimMinY - noPos.minY;
+  else if (noPos.maxY > dimMaxY) yOffset = dimMaxY - noPos.maxY;
+  const origin = {
+    x: Math.floor(position.x / 16) * 16,
+    y: noPos.minY + yOffset,
+    z: Math.floor(position.z / 16) * 16
+  };
+  state.core.origin = origin;
+  state.core.withPos = moveBox(noPos, origin.x, yOffset, origin.z);
+  state.core.block = {
+    x: state.core.withPos.minX,
+    y: state.core.withPos.minY,
+    z: state.core.withPos.minZ
+  };
+  void coreRefill();
+  setTimeout(() => {
+    if (state.finished) return;
+    state.core.ready = true;
+  }, CORE_READY_MS);
+};
+var coreResetIfNeeded = () => {
+  const bot = getBot();
+  if (!bot?.entity || !state.core.running) return;
+  if (!state.core.origin) {
+    coreMove(bot.entity.position);
+    return;
+  }
+  const originChunk = {
+    x: Math.floor(state.core.origin.x / 16),
+    z: Math.floor(state.core.origin.z / 16)
+  };
+  const playerChunk = {
+    x: Math.floor(bot.entity.position.x / 16),
+    z: Math.floor(bot.entity.position.z / 16)
+  };
+  const dx = playerChunk.x - originChunk.x;
+  const dz = playerChunk.z - originChunk.z;
+  const distance = Math.trunc(Math.sqrt(Math.abs(dx * dx + dz * dz)));
+  const simulationDistance = Number(bot.game?.serverSimulationDistance ?? 10);
+  if (distance >= simulationDistance) {
+    state.core.alreadyFilled = true;
+    coreMove(bot.entity.position);
+  }
+};
+var coreRefill = async () => {
+  const bot = getBot();
+  if (!state.core.runFillCommand || state.core.isSingleBlock) return;
+  if (!state.core.withPos) return;
+  if (!hasInfiniteMaterials() || !canUseGameMasterBlocks()) return;
+  if (!bot?._client || !bot.entity) return;
+  const command = fillCommand(state.core.withPos, "command_block");
+  if (state.core.refillTries > 5) {
+    sendCommand(command);
+    state.core.refillTries = 0;
+    return;
+  }
+  if (state.core.placing) return;
+  state.core.refillTries++;
+  await coreRunPlaceBlock(command, true, true);
+};
+var coreIncrementCurrentBlock = () => {
+  if (!state.core.withPos || !state.core.block) return;
+  const box = state.core.withPos;
+  let { x, y, z } = state.core.block;
+  x++;
+  if (x > box.maxX) {
+    x = box.minX;
+    z++;
+    if (z > box.maxZ) {
+      z = box.minZ;
+      y++;
+      if (y > box.maxY) y = box.minY;
+    }
+  }
+  state.core.block = { x, y, z };
+};
+var coreRun = (command) => {
+  const text = String(command ?? "").replace(/^\//, "");
+  if (!text || text.length > CORE_COMMAND_LIMIT) return false;
+  if (!state.core.enabled) return false;
+  if (!coreCanUse()) return false;
+  if (state.core.isSingleBlock) {
+    void coreRunPlaceBlock(text, false, true);
+    return true;
+  }
+  if (!state.core.block) return false;
+  return coreExecute(text);
+};
+var coreExecute = (command) => {
+  if (!state.core.block) return false;
+  try {
+    coreSendCommand(state.core.block, String(command).replace(/^\//, ""), false);
+  } catch (error) {
+    printError(error instanceof Error ? error.message : String(error));
+    return false;
+  }
+  coreIncrementCurrentBlock();
+  return true;
+};
+var nextTransactionId = 1;
+var coreNextTickWaitTime = () => {
+  const bot = getBot();
+  const ping = Number(bot?.player?.ping ?? bot?.entity?.ping ?? 50);
+  if (!Number.isFinite(ping) || ping < 0) return 0;
+  return Math.min(Math.round(ping), 5e3);
+};
+var coreRunTracked = async (command) => {
+  const bot = getBot();
+  const text = String(command ?? "").replace(/^\//, "");
+  if (!bot?._client || !text) return null;
+  let position = state.core.block;
+  if (state.core.isSingleBlock) {
+    position = await coreRunPlaceBlock(text, false, false);
+  } else {
+    if (!position) return null;
+    coreSendCommand(position, text, true);
+    coreIncrementCurrentBlock();
+  }
+  if (!position) return null;
+  return new Promise((resolve) => {
+    const transactionId = nextTransactionId++;
+    const client = bot._client;
+    if (!client) return resolve(null);
+    const finish = (value) => {
+      clearTimeout(timeout);
+      client.removeListener?.("nbt_query_response", handler);
+      client.removeListener?.("query_nbt", handler);
+      resolve(value);
+    };
+    const handler = (packet) => {
+      if (!packet) return;
+      if (packet.transactionId !== void 0 && packet.transactionId !== transactionId) return;
+      finish(packet.nbt ?? packet.tag ?? null);
+    };
+    const timeout = setTimeout(() => finish(null), CORE_QUERY_TIMEOUT_MS);
+    client.on?.("nbt_query_response", handler);
+    client.on?.("query_nbt", handler);
+    setTimeout(() => {
+      try {
+        client.write("query_block_nbt", {
+          location: floorPos(position.x, position.y, position.z),
+          transactionId
+        });
+      } catch {
+        finish(null);
+      }
+    }, CORE_TICK_MS + coreNextTickWaitTime());
+  });
+};
+var coreFindBlockLocation = () => {
+  const bot = getBot();
+  const player = bot?.entity;
+  if (!bot || !player?.position) return null;
+  const feet = floorPos(player.position.x, player.position.y, player.position.z);
+  const insidePlayer = (position) => {
+    const height = Number(player.height ?? 1.8);
+    const width = 0.6;
+    return position.x + 1 > player.position.x - width && position.x < player.position.x + width && position.y + 1 > player.position.y - 0.1 && position.y < player.position.y + height && position.z + 1 > player.position.z - width && position.z < player.position.z + width;
+  };
+  for (let x = feet.x - 2; x <= feet.x + 2; x++) {
+    for (let y = feet.y - 2; y <= feet.y + 2; y++) {
+      for (let z = feet.z - 2; z <= feet.z + 2; z++) {
+        const position = { x, y, z };
+        if (insidePlayer(position)) continue;
+        const dx = x + 0.5 - player.position.x;
+        const dy = y + 0.5 - (player.position.y + Number(player.eyeHeight ?? 1.62));
+        const dz = z + 0.5 - player.position.z;
+        if (dx * dx + dy * dy + dz * dz > 45) continue;
+        const block = bot.blockAt(position);
+        if (!block) continue;
+        if (CORE_BLOCK_NAMES.has(block.name)) continue;
+        if (block.name.includes("falling") || block.name === "sand" || block.name === "gravel") continue;
+        if (!(block.boundingBox === "empty" || block.diggable)) continue;
+        const below = bot.blockAt({ x, y: y - 1, z });
+        if (!below || below.boundingBox === "empty") continue;
+        return { position, reference: { x, y: y - 1, z } };
+      }
+    }
   }
   return null;
 };
-var corePlaceBlockAt = async (spot, command) => {
+var coreRestoreBlockCommand = (position, block) => {
+  let name = block.name.includes(":") ? block.name : `minecraft:${block.name}`;
+  const properties = typeof block.getProperties === "function" ? block.getProperties() : block._properties;
+  if (properties && typeof properties === "object") {
+    const entries = Object.entries(properties);
+    if (entries.length) name += `[${entries.map(([key, value]) => `${key}=${value}`).join(",")}]`;
+  }
+  return `setblock ${position.x} ${position.y} ${position.z} ${name}`;
+};
+var coreFreeHotbarSlot = () => {
   const bot = getBot();
-  if (!bot?.creative?.setInventorySlot || typeof bot.placeBlock !== "function") return false;
-  const itemType = bot.registry?.itemsByName?.command_block?.id;
-  if (!itemType) return false;
-  const hotbarIndex = bot.quickBarSlot ?? 0;
-  const windowSlot = (bot.inventory?.hotbarStart ?? 36) + hotbarIndex;
-  const ItemClass = bot.inventory?.slots?.find((item2) => item2)?.constructor;
-  const item = ItemClass ? new ItemClass(itemType, 1) : { type: itemType, count: 1 };
+  const slots = bot?.inventory?.slots ?? [];
+  const hotbarStart = bot?.inventory?.hotbarStart ?? 36;
+  for (let index = 0; index < 9; index++) {
+    if (!slots[hotbarStart + index]) return index;
+  }
+  return -1;
+};
+var coreRunPlaceBlock = async (command, fallbackToChat, replaceOldBlock) => {
+  const bot = getBot();
+  if (!bot?._client?.write || !bot.entity) return null;
+  if (!hasInfiniteMaterials()) return null;
+  const spot = coreFindBlockLocation();
+  if (!spot) {
+    if (fallbackToChat) sendCommand(command);
+    return null;
+  }
+  const hotbarSlot = coreFreeHotbarSlot();
+  if (hotbarSlot === -1) {
+    if (fallbackToChat) sendCommand(command);
+    return null;
+  }
+  const bot_ = bot;
+  const windowSlot = (bot_.inventory?.hotbarStart ?? 36) + hotbarSlot;
+  const type = bot_.registry?.itemsByName?.command_block?.id ?? bot_.registry?.itemsByName?.command_block;
+  if (!type) {
+    if (fallbackToChat) sendCommand(command);
+    return null;
+  }
+  const oldSelectedSlot = bot_.quickBarSlot ?? 0;
+  const oldStack = bot_.inventory?.slots?.[windowSlot] ?? null;
+  const ItemClass = bot_.inventory?.slots?.find((item2) => item2)?.constructor;
+  const item = ItemClass ? new ItemClass(type, 1) : { type, count: 1 };
+  const oldBlock = bot_.blockAt(spot.position) ?? null;
+  state.core.placing = true;
   try {
-    await bot.creative.setInventorySlot(windowSlot, item);
-    bot.setQuickBarSlot?.(hotbarIndex);
-    await bot.placeBlock(spot.reference, spot.face);
+    await coreSetInventorySlot(windowSlot, item);
+    if (oldSelectedSlot !== hotbarSlot) await bot_.setQuickBarSlot?.(hotbarSlot);
+    const reference = bot_.blockAt(spot.reference);
+    const face = { x: 0, y: 1, z: 0 };
+    if (reference && typeof bot_.placeBlock === "function") {
+      await bot_.placeBlock(reference, face);
+    } else {
+      throw new Error("no block to place against");
+    }
+    await new Promise((resolve) => setTimeout(resolve, CORE_PLACE_SETTLE_MS));
+    coreWriteCommandBlock(spot.position, command, MODE_AUTO, FLAG_AUTOMATIC);
   } catch (error) {
     console.warn("[chipmunkmod] core placement failed, falling back to chat", error);
-    return false;
-  }
-  coreWriteCommand(spot.position, command);
-  return true;
-};
-var corePlaceArea = async () => {
-  const bot = getBot();
-  const position = bot?.entity?.position;
-  if (!position) throw new Error("the core needs a loaded world position");
-  if (!coreCanUse()) throw new Error("the core needs creative mode");
-  const spot = coreFindSpot();
-  if (spot) {
-    const origin2 = { x: Math.floor(spot.position.x), y: Math.floor(spot.position.y), z: Math.floor(spot.position.z) };
-    const blocks2 = coreAreaFor(origin2);
-    const fill2 = coreFillCommand(blocks2, "minecraft:command_block");
-    const placed = await corePlaceBlockAt(spot, fill2);
-    if (placed) {
-      state.core.blocks = blocks2;
-      state.core.origin = origin2;
-      state.core.index = 0;
-      state.core.placed = true;
-      state.core.ready = true;
-      return;
+    if (fallbackToChat) sendCommand(command);
+    return null;
+  } finally {
+    state.core.placing = false;
+    try {
+      if (oldSelectedSlot !== hotbarSlot) await bot_.setQuickBarSlot?.(oldSelectedSlot);
+      await coreSetInventorySlot(windowSlot, oldStack);
+    } catch {
     }
   }
-  const origin = { x: Math.floor(position.x), y: Math.floor(position.y) + 2, z: Math.floor(position.z) };
-  const blocks = coreAreaFor(origin);
-  const fill = coreFillCommand(blocks, "minecraft:command_block");
-  if (!sendCommand(fill)) throw new Error("the core could not be placed here (no room, or the command is too long to send)");
-  state.core.blocks = blocks;
-  state.core.origin = origin;
-  state.core.index = 0;
-  state.core.placed = false;
-  state.core.usedChat = true;
-  state.core.ready = true;
-};
-var coreClear = () => {
-  if (state.core.blocks.length && state.core.ready) {
-    const fill = coreFillCommand(state.core.blocks, "minecraft:air");
-    if (!coreRun(fill)) sendCommand(fill);
+  if (!replaceOldBlock) return spot.position;
+  if (state.core.isSingleBlock) {
+    setTimeout(() => {
+      if (!state.finished) coreBreakBlock(spot.position);
+    }, CORE_TICK_MS + coreNextTickWaitTime());
+  } else if (oldBlock) {
+    state.core.queue.push(coreRestoreBlockCommand(spot.position, oldBlock));
   }
-  coreReset();
+  return spot.position;
 };
-var coreReset = () => {
-  if (state.core.timer) clearTimeout(state.core.timer);
+var coreCleanup = () => {
+  if (state.core.timer) clearInterval(state.core.timer);
   state.core.timer = null;
-  state.core.blocks = [];
+  state.core.running = false;
+  state.core.withPos = null;
+  state.core.block = null;
   state.core.origin = null;
   state.core.ready = false;
-  state.core.placed = false;
+  state.core.placing = false;
+  state.core.shouldRefill = false;
+  state.core.alreadyFilled = false;
+  state.core.refillTries = 0;
   state.core.queue = [];
-  state.core.busy = false;
-  state.core.index = 0;
-};
-var coreDrain = () => {
-  if (state.core.busy || state.core.timer || !state.core.enabled) return;
-  const run = async () => {
-    try {
-      if (!state.core.ready) await corePlaceArea();
-      while (state.core.queue.length && state.core.enabled) {
-        const command = state.core.queue.shift();
-        if (command === void 0) break;
-        const blocks = state.core.blocks;
-        if (!blocks.length) break;
-        const block = blocks[state.core.index % blocks.length];
-        state.core.index++;
-        coreWriteCommand(block, command);
-        await new Promise((resolve) => setTimeout(resolve, CORE_TICK_MS));
-      }
-    } catch (error) {
-      printError(`Core: ${error?.message ?? error}`);
-      state.core.queue = [];
-    } finally {
-      state.core.busy = false;
-      if (state.core.queue.length && state.core.enabled) coreDrain();
-    }
-  };
-  state.core.busy = true;
-  void run();
-};
-var coreRun = (command) => {
-  const text = String(command ?? "").trim().replace(/^\//, "");
-  if (!text) return false;
-  if (text.length > CORE_COMMAND_LIMIT) return false;
-  if (!state.core.enabled) return false;
-  if (!coreCanUse()) return false;
-  state.core.queue.push(text);
-  coreDrain();
-  return true;
 };
 var coreStop = () => {
-  coreReset();
+  const commands = state.core.queue.splice(0, state.core.queue.length);
+  for (const command of commands) coreExecute(command);
+  coreCleanup();
+};
+var corePlaceArea = async () => {
+  await coreRefill();
+  return coreStatus();
+};
+var coreClear = () => {
+  if (state.core.withPos && state.core.ready) {
+    const command = fillCommand(state.core.withPos, "air");
+    if (!coreRun(command)) sendCommand(command);
+  }
+  coreCleanup();
+};
+var coreLastOutputText = (tag) => {
+  if (tag === null || tag === void 0) return null;
+  const output = tag.LastOutput ?? tag.lastOutput;
+  if (output === void 0) return JSON.stringify(tag);
+  if (typeof output === "string") {
+    try {
+      const component = JSON.parse(output);
+      return componentText(component);
+    } catch {
+      return output;
+    }
+  }
+  return componentText(output);
+};
+var componentText = (component) => {
+  if (component === null || component === void 0) return "";
+  if (typeof component === "string") return component;
+  let text = "";
+  if (typeof component.text === "string") text += component.text;
+  if (typeof component.translate === "string") text += component.translate;
+  if (Array.isArray(component.extra)) text += component.extra.map(componentText).join("");
+  if (Array.isArray(component.with)) text += ` ${component.with.map(componentText).join(" ")}`;
+  return text;
+};
+var corePrintLastOutput = (tag) => {
+  const text = coreLastOutputText(tag);
+  if (text === null) return;
+  printChat({ text, color: "green" });
 };
 
 // chipmunk.chipmunkmod/src/timers.js
@@ -454,12 +786,14 @@ var randomString = (charset, length) => {
 };
 var emptyUsername = () => {
   let result = "";
-  for (let i = 0; i < 16; i += 2) result += `&${RANDOM_STYLE_CODES[Math.floor(Math.random() * RANDOM_STYLE_CODES.length)]}`;
+  for (let i = 0; i < 16; i += 2) {
+    result += `&${RANDOM_STYLE_CODES[Math.floor(Math.random() * RANDOM_STYLE_CODES.length)]}`;
+  }
   return result;
 };
 var getPlayerUuid = () => {
   const bot = getBot();
-  return bot?.entity?.uuid ?? bot?.player?.uuid ?? "";
+  return bot?.player?.uuid ?? bot?.entity?.uuid ?? "";
 };
 var uuidSelector = (uuid) => {
   const hex = String(uuid).replace(/-/g, "");
@@ -482,11 +816,13 @@ var startRainbowName = () => {
   state.rainbow.displayName ??= bot.username;
   state.rainbow.team = randomString(TEAM_ALLOWED_CHARS, 16);
   state.rainbow.startHue = 0;
+  const uuid = getPlayerUuid();
+  const selfSelector = uuid ? uuidSelector(uuid) : "@s";
   runRainbowCommand(`extras:username ${emptyUsername()}`);
   runRainbowCommand(`minecraft:team add ${state.rainbow.team}`);
-  runRainbowCommand(`minecraft:team join ${state.rainbow.team} ${uuidSelector(getPlayerUuid())}`);
+  runRainbowCommand(`minecraft:team join ${state.rainbow.team} ${selfSelector}`);
   state.rainbow.enabled = true;
-  addTimer(setInterval(rainbowTick, getNumberSetting("rainbowInterval", 50, 20, 5e3)));
+  addTimer(setInterval(rainbowTick, 50));
 };
 var stopRainbowName = () => {
   const bot = getBot();
@@ -503,11 +839,14 @@ var stopRainbowName = () => {
 };
 var rainbowTick = () => {
   const bot = getBot();
-  if (state.finished || !state.rainbow.enabled || !state.rainbow.team) return;
-  if (!bot || !bot.entity) return;
-  if (state.core.enabled && state.core.queue.length > 4) return;
+  if (state.finished) return;
+  if (!bot || !bot.entity) {
+    state.rainbow.enabled = false;
+    return;
+  }
+  if (!state.rainbow.enabled || !state.rainbow.team) return;
   const displayName = state.rainbow.displayName ?? bot.username ?? "";
-  const increment = 360 / Math.max(displayName.length, 20) | 0;
+  const increment = Math.trunc(360 / Math.max(displayName.length, 20));
   let hue = state.rainbow.startHue;
   const component = [];
   let essentialsNick = "";
@@ -546,22 +885,25 @@ var handleDeclareCommands = (packet) => {
 };
 
 // chipmunk.chipmunkmod/src/selfCare.js
-var canUseGameMasterBlocks = () => state.opKnown || getBot()?.game?.gameMode === "creative";
 var selfCareTick = () => {
   const bot = getBot();
   if (!bot || !bot.entity || state.finished) return;
-  const failures = state.selfCare.failures;
   const skin = getStringSetting("autoSkinUsername", "off");
   const prefix = getStringSetting("autoPrefix", "off");
-  if (!state.opKnown && getBoolSetting("selfCareOp", true) && hasServerCommand("op") && (failures.op ?? 0) < 3) {
+  const uuid = bot.player?.uuid ?? bot.entity.uuid ?? "";
+  if (!state.opKnown && getBoolSetting("selfCareOp", true) && hasServerCommand("op")) {
     sendCommand("op @s[type=player]");
-  } else if (bot.game?.gameMode !== state.selfCare.targetGameMode && getBoolSetting("selfCareGameMode", true) && (failures.gamemode ?? 0) < 3) {
+  } else if (bot.game?.gameMode !== state.selfCare.targetGameMode && getBoolSetting("selfCareGameMode", true)) {
     sendCommand(`gamemode ${state.selfCare.targetGameMode}`);
-  } else if (!state.selfCare.isCommandSpyEnabled && getBoolSetting("selfCareCspy", true) && hasServerCommand("c") && (failures.cspy ?? 0) < 3) {
-    sendCommand("c on");
-  } else if (!state.selfCare.hasSkin && hasServerCommand("skin") && skin !== "" && skin.toLowerCase() !== "off" && (failures.skin ?? 0) < 3) {
+  } else if (!state.selfCare.isCommandSpyEnabled && getBoolSetting("selfCareCspy", true) && hasServerCommand("c")) {
+    if (coreIsSingleBlock() || !coreStatus().ready || !state.core.runFillCommand || !canUseGameMasterBlocks()) {
+      sendCommand("c on");
+    } else {
+      coreRun(`c ${uuid} on`);
+    }
+  } else if (!state.selfCare.hasSkin && hasServerCommand("skin") && skin && skin.toLowerCase() !== "off") {
     sendCommand(`skin ${skin}`);
-  } else if (!state.selfCare.hasPrefix && hasServerCommand("prefix") && prefix !== "" && prefix.toLowerCase() !== "off" && (failures.prefix ?? 0) < 3) {
+  } else if (!state.selfCare.hasPrefix && hasServerCommand("prefix") && prefix && prefix.toLowerCase() !== "off") {
     sendCommand(`prefix ${prefix}`);
   }
 };
@@ -1434,13 +1776,11 @@ var isUnnecessaryCustomChat = (message) => {
 };
 var shouldSendCustomChat = (message) => {
   if (!getBoolSetting("customChatEnabled", true)) return false;
-  if (state.customChat.tellrawBlocked) return false;
   if (message.startsWith("/")) return false;
   if (isUnnecessaryCustomChat(message)) return false;
   if (!canUseGameMasterBlocks()) return false;
   return true;
 };
-var isKaboomServer = () => Boolean(state.serverCommands && (state.serverCommands.has("extras:prefix") || state.serverCommands.has("minecraft:op")));
 var UUID_PATTERN = /^[0-9a-f]{8}-?[0-9a-f]{4}-?[0-9a-f]{4}-?[0-9a-f]{4}-?[0-9a-f]{12}$/i;
 var getOwnUuid = () => {
   const bot = getBot();
@@ -1463,68 +1803,16 @@ var buildTellrawCommand = (format, message) => {
     uuid: getOwnUuid(),
     rawMessage: message
   }));
-  return `${isKaboomServer() ? "minecraft:tellraw" : "tellraw"} @a ${JSON.stringify(component)}`;
-};
-var endsWithPartialColorCode = (text) => {
-  const index = Math.max(text.lastIndexOf("&"), text.lastIndexOf("\xA7"));
-  if (index === -1) return false;
-  const tail = text.slice(index + 1);
-  if (tail.length === 0) return true;
-  if (tail[0] === "x") return tail.length < 13;
-  return false;
-};
-var splitForTellraw = (format, message) => {
-  const chunks = [];
-  let rest = message;
-  while (rest.length > 0) {
-    let take = Math.min(rest.length, MAX_SERVER_COMMAND_LENGTH);
-    while (take > 0 && !commandFits(buildTellrawCommand(format, rest.slice(0, take)))) take--;
-    while (take > 0 && endsWithPartialColorCode(rest.slice(0, take))) take--;
-    if (take === 0) return null;
-    chunks.push(rest.slice(0, take));
-    rest = rest.slice(take);
-  }
-  return chunks;
+  return `${coreIsKaboom() ? "minecraft:tellraw" : "tellraw"} @a ${JSON.stringify(component)}`;
 };
 var sendCustomChat = (message) => {
-  const format = getCustomChatFormat();
-  const full = buildTellrawCommand(format, message);
-  if (coreRun(full)) {
-    state.customChat.pending = null;
-    return;
-  }
-  state.customChat.pending = { message, until: Date.now() + 3e3 };
-  if (commandFits(full)) {
-    sendCommand(full);
-    return;
-  }
-  const chunks = splitForTellraw(format, message);
-  if (!chunks) {
-    state.customChat.pending = null;
-    if (!state.customChat.warned) {
-      state.customChat.warned = true;
-      printError("Your custom chat format is too long for a chat command and the core is unavailable (needs creative + op). Shorten .customchat format.");
-    }
-    sendPlainChat(message);
-    return;
-  }
-  for (const chunk of chunks) sendCommand(buildTellrawCommand(format, chunk));
-};
-var handleTellrawFailure = (text) => {
-  const pending = state.customChat.pending;
-  if (!pending || Date.now() > pending.until) {
-    state.customChat.pending = null;
-    return false;
-  }
-  if (!PERMISSION_ERROR_PATTERN.test(text)) return false;
-  state.customChat.pending = null;
-  state.customChat.tellrawBlocked = true;
+  const command = buildTellrawCommand(getCustomChatFormat(), message);
+  if (coreRun(command)) return;
   if (!state.customChat.warned) {
     state.customChat.warned = true;
-    printError("Custom chat is not available here (tellraw failed). Falling back to normal chat.");
+    printError("Custom chat needs the command core (creative + op). Sending plain chat instead.");
   }
-  sendPlainChat(pending.message);
-  return true;
+  sendPlainChat(message);
 };
 
 // chipmunk.chipmunkmod/src/filter.js
@@ -1597,9 +1885,14 @@ var filterSweep = () => {
 
 // chipmunk.chipmunkmod/src/loops.js
 var addLoop = (command, interval) => {
+  const text = command.replace(/^\//, "");
   const id = state.loops.length;
-  const timer = setInterval(() => sendCommand(command), interval);
-  state.loops.push({ command, interval, timer });
+  const timer = setInterval(() => {
+    if (state.finished) return;
+    if (coreRun(text)) return;
+    sendCommand(text);
+  }, interval);
+  state.loops.push({ command: text, interval, timer });
   addTimer(timer, false);
   return id;
 };
@@ -1839,30 +2132,16 @@ var onChatMessage = (message) => {
   stripAttestationFromMessage(message);
   const text = String(message ?? "");
   if (!text) return;
-  if (handleTellrawFailure(text)) return;
-  if (recordProbeFailure(text)) return;
+  const skin = getStringSetting("autoSkinUsername", "off");
+  const prefix = getStringSetting("autoPrefix", "off");
   if (text === "Successfully enabled CommandSpy") state.selfCare.isCommandSpyEnabled = true;
   else if (text === "Successfully disabled CommandSpy") state.selfCare.isCommandSpyEnabled = false;
-  else if (text === `Successfully set your skin to ${getStringSetting("autoSkinUsername", "off")}'s`) state.selfCare.hasSkin = true;
+  else if (text === `Successfully set your skin to ${skin}'s`) state.selfCare.hasSkin = true;
   else if (text === "Successfully removed your skin" || text.startsWith("Successfully set your skin to ")) state.selfCare.hasSkin = false;
-  else if (text === `You now have the tag: ${getStringSetting("autoPrefix", "off")}` || text === "Something went wrong while saving the prefix. Please check console.") state.selfCare.hasPrefix = true;
+  else if (text === `You now have the tag: ${prefix}` || text === "Something went wrong while saving the prefix. Please check console.") state.selfCare.hasPrefix = true;
   else if (text.startsWith("You no longer have a tag") || text.startsWith("You now have the tag: ")) state.selfCare.hasPrefix = false;
   else if (/you are now a server operator|you are now op|made .* a server operator/i.test(text)) state.opKnown = true;
   else if (/you are no longer a server operator|you are no longer op/i.test(text)) state.opKnown = false;
-};
-var PROBE_LABELS = { op: "op", gamemode: "gamemode", c: "cspy", skin: "skin", prefix: "prefix" };
-var recordProbeFailure = (text) => {
-  if (!PERMISSION_ERROR_PATTERN.test(text)) return false;
-  const name = state.lastCommandName;
-  if (Date.now() - state.lastCommandAt > 3e3) return false;
-  const label = PROBE_LABELS[name];
-  if (!label) return false;
-  const failures = state.selfCare.failures;
-  failures[label] = (failures[label] ?? 0) + 1;
-  if (failures[label] === 3) {
-    printError(`Self care "${label}" does not work on this server, disabling it for this session.`);
-  }
-  return true;
 };
 var onBotEnd = () => {
   stopRainbowName();
@@ -1928,6 +2207,7 @@ var attachToBot = (bot) => {
   bot.chat = patchedChat;
   addBotListener(bot, "message", onChatMessage);
   addBotListener(bot, "end", onBotEnd);
+  addBotListener(bot, "physicsTick", coreResetIfNeeded);
   const client = bot._client;
   if (client && typeof client.on === "function") {
     client.on("declare_commands", handleDeclareCommands);
@@ -1935,8 +2215,8 @@ var attachToBot = (bot) => {
   }
   state.serverCommands = null;
   state.filterKicked.clear();
-  coreReset();
   state.core.enabled = getBoolSetting("commandCore", true);
+  coreInit();
   selfCareCleanup();
   addTimer(setInterval(selfCareTick, 1e3));
   addTimer(setInterval(filterSweep, 2e3));
@@ -2049,42 +2329,80 @@ var registerCloopCommand = () => {
 };
 
 // chipmunk.chipmunkmod/src/commands/core.js
+var USAGE = ".core run|runTracked <command> | refill | move | runFillCommand <true|false> | status | on | off | clear";
 var registerCoreCommand = () => {
-  registerCommand("core", ".core <on|off|status|run <command>|clear>", "Run commands longer than chat allows through command blocks", (raw) => {
-    const [subcommand, ...rest] = raw.trim().split(/\s+/);
-    const argument = rest.join(" ").trim();
-    switch ((subcommand || "status").toLowerCase()) {
-      case "on": {
-        if (!coreCanUse()) return printError("The core needs creative mode (and op for command blocks)");
-        state.core.enabled = true;
-        if (!state.core.ready) {
-          void corePlaceArea().catch((error) => printError(`Core: ${error?.message ?? error}`));
+  registerCommand(
+    "core",
+    USAGE,
+    "Run commands longer than chat allows through command blocks",
+    (raw) => {
+      const [subcommand, ...rest] = raw.trim().split(/\s+/);
+      const argument = rest.join(" ").trim();
+      switch ((subcommand || "status").toLowerCase()) {
+        // CoreCommand.run
+        case "run": {
+          if (!argument) return printError("Usage: .core run <command>");
+          if (!state.core.enabled) return printError("The core is off: run .core on first");
+          if (!coreRun(argument)) return printError("The core could not run that command (needs creative + op)");
+          return;
         }
-        return printChat({ text: "Core on: command blocks are placed when they are first needed.", color: "green" });
+        // CoreCommand.runTracked: print the command block's LastOutput
+        case "runtracked": {
+          if (!argument) return printError("Usage: .core runTracked <command>");
+          if (!state.core.enabled) return printError("The core is off: run .core on first");
+          void coreRunTracked(argument).then(corePrintLastOutput);
+          return;
+        }
+        // CoreCommand.refill
+        case "refill":
+          void coreRefill();
+          return;
+        // CoreCommand.move
+        case "move": {
+          const position = getBot()?.entity?.position;
+          if (!position) return printError("The core needs a loaded world position");
+          coreMove(position);
+          return;
+        }
+        // CoreCommand.runFillCommand
+        case "runfillcommand": {
+          const enabled = /^(true|on|yes|1)$/i.test(rest[0] ?? "");
+          state.core.runFillCommand = enabled;
+          return printChat(`Running fill commands is now ${enabled ? "enabled" : "disabled"}`);
+        }
+        // MCraft extras for this port
+        case "on": {
+          if (!coreCanUse()) return printError("The core needs creative mode (and op for command blocks)");
+          state.core.enabled = true;
+          coreInit();
+          return printChat("Core on");
+        }
+        case "off":
+          coreClear();
+          state.core.enabled = false;
+          return printChat("Core off");
+        case "clear":
+          coreClear();
+          return printChat("Core cleared");
+        case "status": {
+          const status = coreStatus();
+          printChat(
+            `Core: ${status.enabled ? "on" : "off"} | ready: ${status.ready ? "yes" : "no"} | blocks: ${status.blocks} | queued: ${status.queued} | kaboom: ${status.kaboom ? "yes" : "no"}`
+          );
+          printChat({
+            text: `Creative: ${status.available ? "yes" : "no"} | fill commands: ${status.runFillCommand ? "on" : "off"} | origin: ${status.origin ? `${status.origin.x} ${status.origin.y} ${status.origin.z}` : "none"}`,
+            color: "gray"
+          });
+          return;
+        }
+        case "place":
+          void corePlaceArea().catch((error) => printError(`Core: ${error?.message ?? error}`));
+          return;
+        default:
+          return printError(`Usage: ${USAGE}`);
       }
-      case "off":
-        coreClear();
-        state.core.enabled = false;
-        return printChat("Core off");
-      case "clear":
-        coreClear();
-        return printChat("Core cleared");
-      case "run": {
-        if (!argument) return printError("Usage: .core run <command>");
-        if (!state.core.enabled) return printError("The core is off: run .core on first");
-        if (!coreRun(argument)) return printError("The core could not run that command");
-        return printChat({ text: `Queued for the core (${state.core.queue.length} waiting)`, color: "gray" });
-      }
-      case "status": {
-        const status = coreStatus();
-        printChat(`Core: ${status.enabled ? "on" : "off"} | ready: ${status.ready ? "yes" : "no"} | blocks: ${status.blocks} | queued: ${status.queued}`);
-        printChat({ text: `Creative: ${status.available ? "yes" : "no"} | placed by: ${status.placed ? "creative slot" : status.ready ? "chat /fill" : "nothing yet"} | origin: ${status.origin ? `${status.origin.x} ${status.origin.y} ${status.origin.z}` : "none"}`, color: "gray" });
-        return;
-      }
-      default:
-        return printError("Usage: .core <on|off|status|run <command>|clear>");
     }
-  });
+  );
 };
 
 // chipmunk.chipmunkmod/src/commands/customchat.js
@@ -2446,6 +2764,23 @@ var registerRainbownameCommand = () => {
   });
 };
 
+// chipmunk.chipmunkmod/src/commands/reloadconfig.js
+var registerReloadConfigCommand = () => {
+  registerCommand("reloadconfig", ".reloadconfig", "Reload the core area and the custom chat settings", () => {
+    try {
+      const settings = state.mod?.settings ?? state.mod?.getSettings?.();
+      if (settings && typeof settings === "object") state.settings = settings;
+      coreReloadFromConfig();
+      state.customChat.tellrawBlocked = false;
+      state.customChat.warned = false;
+      printChat("Successfully reloaded the config");
+    } catch (error) {
+      printError("Could not load config, check the console for the stacktrace");
+      console.error("[chipmunkmod] could not reload the config", error);
+    }
+  });
+};
+
 // chipmunk.chipmunkmod/src/commands/say.js
 var registerSayCommand = () => {
   registerCommand("say", ".say <message>", "Send a chat message without custom chat", (raw) => {
@@ -2464,6 +2799,13 @@ var registerSelfcareCommand = () => {
     if (!key) return printError(`Unknown self care module: ${module}`);
     state.settings[key] = enabled;
     printChat(`The ${module.toLowerCase()} self care is now ${enabled ? "enabled" : "disabled"}`);
+  });
+};
+
+// chipmunk.chipmunkmod/src/commands/test.js
+var registerTestCommand = () => {
+  registerCommand("test", ".test", "Print a test message", () => {
+    printChat("Hello, world!");
   });
 };
 
@@ -2497,6 +2839,8 @@ var registerCommands = () => {
   registerKickCommand();
   registerFilterCommand();
   registerValidateCommand();
+  registerTestCommand();
+  registerReloadConfigCommand();
 };
 
 // chipmunk.chipmunkmod/src/main.js

@@ -17,10 +17,10 @@
  *  - self care (op / gamemode / CommandSpy / skin / prefix upkeep)
  *  - command loops (`.cloop`)
  *  - bot command validation (`.validate hbot|sbot|chomens|nitori|qilk|nbot|kittycorp`)
+ *  - the command core (`CommandCore.java`) and everything built on it: `.core`,
+ *    custom chat, rainbow name, CommandSpy and `.cloop`
  *
  * Not ported (see README.md for why)
- *  - CommandCore (command-block command execution) and everything built on it: `.music`,
- *    `.item`, `.eval`
  *  - `.username` (changing the session username requires a client reconnect)
  */
 

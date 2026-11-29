@@ -13,8 +13,10 @@ import { registerKickCommand } from './kick.js'
 import { registerMusicCommand } from './music.js'
 import { registerPrefixCommand } from './prefix.js'
 import { registerRainbownameCommand } from './rainbowname.js'
+import { registerReloadConfigCommand } from './reloadconfig.js'
 import { registerSayCommand } from './say.js'
 import { registerSelfcareCommand } from './selfcare.js'
+import { registerTestCommand } from './test.js'
 import { registerValidateCommand } from './validate.js'
 
 export const registerCommands = () => {
@@ -35,4 +37,6 @@ export const registerCommands = () => {
   registerKickCommand()
   registerFilterCommand()
   registerValidateCommand()
+  registerTestCommand()
+  registerReloadConfigCommand()
 }

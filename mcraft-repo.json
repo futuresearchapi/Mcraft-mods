@@ -4,9 +4,9 @@
     "packages": [
         {
             "name": "chipmunk.chipmunkmod",
-            "version": "0.6.2",
+            "version": "0.7.0",
             "scriptMainUnstable": true,
-            "description": "ChipmunkMod for MCraft: client commands, custom chat, rainbow name, self care, command loops and bot validation",
+            "description": "ChipmunkMod for MCraft: command core, client commands, custom chat, rainbow name, self care, command loops and bot validation",
             "author": "futuresearchapi",
             "settings": {
                 "commandPrefix": {
@@ -55,7 +55,7 @@
                     "label": "Command core",
                     "type": "toggle",
                     "default": true,
-                    "hint": "Run long commands and custom chat through always-active command blocks (creative + op). Placed next to you when first needed"
+                    "hint": "Run long commands and custom chat through a 16x1x16 area of command blocks (creative + op), like ChipmunkMod's CommandCore"
                 },
                 "musicNoteRate": {
                     "label": "Music notes per second",
