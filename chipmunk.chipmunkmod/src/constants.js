@@ -36,7 +36,7 @@ export const LEGACY_FORMATS = {
  * chat is sent through the command core; without the core it falls back to plain chat.
  */
 export const DEFAULT_CUSTOM_CHAT_FORMAT = [
-  { text: '[', color: 'gray' },
+  { text: '[', color: 'dark_gray' },
   {
     text: 'SkidMod',
     color: 'red',
@@ -46,9 +46,9 @@ export const DEFAULT_CUSTOM_CHAT_FORMAT = [
     },
     clickEvent: { action: 'open_url', value: 'https://sus.red/SkidMod' },
   },
-  { text: '] ', color: 'gray' },
+  { text: '] ', color: 'dark_gray' },
   { selector: '@s', color: 'red' },
-  { text: ' › ', color: 'gray' },
+  { text: ' › ', color: 'dark_gray' },
   {
     text: 'MESSAGE',
     color: 'gray',
