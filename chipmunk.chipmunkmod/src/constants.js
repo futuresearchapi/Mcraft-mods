@@ -48,7 +48,7 @@ export const DEFAULT_CUSTOM_CHAT_FORMAT = [
   },
   { text: '] ', color: 'dark_gray' },
   { selector: '@s', color: 'red' },
-  { text: ' › ', color: 'dark_gray' },
+  { text: ' ››› ', color: 'dark_gray' },
   {
     text: 'MESSAGE',
     color: 'gray',
