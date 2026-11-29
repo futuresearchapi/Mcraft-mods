@@ -25,13 +25,7 @@
                     "label": "Chat attestation",
                     "type": "toggle",
                     "default": false,
-                    "hint": "Sign your chat with chat-attestation. The payload goes over its messaging channel and the chat line stays plain. Toggle in game with .attest enable"
-                },
-                "chatAttestationFallback": {
-                    "label": "Chat attestation fallback",
-                    "type": "toggle",
-                    "default": false,
-                    "hint": "Send the signature inline as $$message$$payload when the messaging channel is unavailable. Clients without chat-attestation see the wrapper, so this is off by default"
+                    "hint": "Sign your chat with chat-attestation as $$message$$payload. Clients with chat-attestation verify it and show the message normally; clients without the mod see the wrapper. Toggle in game with .attest enable"
                 },
                 "filterAutoKick": {
                     "label": "Filter: kick on sight",

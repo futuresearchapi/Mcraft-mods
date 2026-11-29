@@ -3,7 +3,6 @@ import { encoder } from './botValidation.js'
 import { ed25519PublicKey, ed25519Sign } from './crypto/ed25519.js'
 import { sha3_224 } from './crypto/sha3.js'
 import { getBot, printError, sendPlainChat } from './output.js'
-import { getBoolSetting } from './settings.js'
 import { state } from './state.js'
 import { base64ToBytes, bigIntToBytesBE, bytesToBase64, concatBytes, storageGet, storageSet } from './storage.js'
 
@@ -14,8 +13,6 @@ import { base64ToBytes, bigIntToBytesBE, bytesToBase64, concatBytes, storageGet,
 export const ATTESTATION_SEED_KEY = 'chipmunkmod:attestation-seed'
 const ATTESTATION_PERIOD_MS = 10_000
 const ATTESTATION_MESSAGE_LIMIT = 256
-// messaging-lib channel chat-attestation broadcasts its payloads on.
-const ATTESTATION_CHANNEL = 'chat-attestation/v1:stream'
 
 // chat-attestation's ChatEncoding: 256 printable codepoints, no `&` and no `§`.
 const CHAT_ENCODING = (() => {
@@ -82,57 +79,41 @@ const buildAttestationPayload = async (content) => {
   return { payload, contentHash: sha3_224(messageBytes).slice(0, 16) }
 }
 
-/**
- * chat-attestation sends the payload over its messaging-lib channel, keyed by the content hash,
- * while the chat line itself stays plain. Servers without the channel simply ignore it.
- * @param {Uint8Array} payload
- * @param {Uint8Array} contentHash
- */
-const sendPayloadOverChannel = (payload, contentHash) => {
-  const client = getBot()?._client
-  if (!client || typeof client.write !== 'function') return false
-  try {
-    client.write('custom_payload', {
-      channel: ATTESTATION_CHANNEL,
-      data: concatBytes(contentHash, payload),
-    })
-    return true
-  } catch (error) {
-    return false
-  }
-}
-
 const warnAttestationOnce = (message) => {
   if (state.attestation.warned) return
   state.attestation.warned = true
   printError(message)
 }
 
-/** @param {string} message */
+/**
+ * chat-attestation normally hands its payload to messaging-lib, which wraps the logical channel
+ * name (`chat-attestation/v1:stream`) in its own registered envelope. MCraft has no messaging-lib,
+ * and a raw `custom_payload` on that name is not usable: `/` is not valid in a resource-location
+ * namespace, so a real server answers with
+ * `Internal Exception: ... Failed to decode packet 'serverbound/minecraft:custom_payload'`
+ * and drops the connection (verified on kbpw.de). The signature therefore always travels inline,
+ * which is chat-attestation's own `$$message$$payload` fallback format.
+ * @param {string} message
+ */
 export const sendAttestedChat = async (message) => {
+  let inline
   try {
-    const { payload, contentHash } = await buildAttestationPayload(message)
-
-    // chat-attestation sends plain content plus the payload over its messaging channel. The
-    // inline `$$message$$payload` form is only its fallback (off by default upstream) and is
-    // visible to clients without the mod, so it has to be opted into here as well.
-    const inline = getBoolSetting('chatAttestationFallback', false)
-      ? `$$${message}$$${encodeChatPayload(payload)}`
-      : null
-
-    if (inline && inline.length > ATTESTATION_MESSAGE_LIMIT) {
-      warnAttestationOnce('This message is too long to attest, sending it unattested.')
-      sendPlainChat(message)
-      return
-    }
-    if (!inline) sendPayloadOverChannel(payload, contentHash)
-
-    const bot = getBot()
-    if (bot) state.originalChat.call(bot, inline ?? message)
+    const { payload } = await buildAttestationPayload(message)
+    inline = `$$${message}$$${encodeChatPayload(payload)}`
   } catch (error) {
     warnAttestationOnce(`Chat attestation failed: ${error?.message ?? error}`)
     sendPlainChat(message)
+    return
   }
+
+  if (inline.length > ATTESTATION_MESSAGE_LIMIT) {
+    warnAttestationOnce('This message is too long to attest, sending it unattested.')
+    sendPlainChat(message)
+    return
+  }
+
+  const bot = getBot()
+  if (bot) state.originalChat.call(bot, inline)
 }
 
 /** Remove the `$$message$$payload` wrapper from a received chat line, best effort. */

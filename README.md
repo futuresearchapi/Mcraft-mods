@@ -64,13 +64,18 @@ Type `..anything` to send a message that literally starts with the prefix.
 Port of [chat-attestation](https://code.chipmunk.land/opt/chat-attestation): your chat carries an
 Ed25519 signature so other clients can tell you apart from someone impersonating your name.
 
-`.attest enable` signs every plain chat message. Like chat-attestation itself, the default delivery is
-**plain chat plus the signed payload over its messaging channel** (`chat-attestation/v1:stream`: the
-content hash followed by the signature, SHA3-224 key hash, a random nonce and a 10-second expiry in
-the 256-codepoint alphabet). Clients with chat-attestation can verify it; clients without do not see
-anything unusual. The chat-only `$$<message>$$<payload>` fallback is opt-in through the *Chat
-attestation fallback* setting because everyone else sees that wrapper. The crypto runs in the mod:
-Ed25519 (RFC 8032) and SHA3-224 are implemented in plain JS because WebCrypto has neither.
+`.attest enable` signs every plain chat message and sends it as
+`$$<message>$$<payload>` (the content hash, then the signature, SHA3-224 key hash, a random nonce
+and a 10-second expiry in chat-attestation's 256-codepoint alphabet). Clients with chat-attestation
+verify it and show the message normally; clients without the mod see the wrapper. The signature
+cannot travel over chat-attestation's messaging channel from MCraft: upstream hands the logical
+channel name to messaging-lib, which wraps it in its own registered envelope, and a raw
+`chat-attestation/v1:stream` plugin message does not decode on a real server (`/` is not valid in
+a resource-location namespace), answering with
+`Internal Exception: ... Failed to decode packet 'serverbound/minecraft:custom_payload'` and
+dropping the connection. So the inline form, chat-attestation's own fallback, is the delivery. The
+crypto runs in the mod: Ed25519 (RFC 8032) and SHA3-224 are implemented in plain JS because
+WebCrypto has neither.
 
 * `.attest status` prints your public key (base64). Publish it in a key manifest
   (`key_to_claims` → your username) so other chat-attestation clients mark you as verified.
@@ -81,7 +86,7 @@ Ed25519 (RFC 8032) and SHA3-224 are implemented in plain JS because WebCrypto ha
 
 Limits, because MCraft is not a Fabric client:
 
-* The fallback form is capped at Minecraft's 256-character chat limit, so about 161 characters of
+* The inline form is capped at Minecraft's 256-character chat limit, so about 161 characters of
   message can be signed. Longer messages go out unattested (with a warning).
 * Compression (zstd) is not implemented, so the compressed form is never produced.
 * There is no verification of *incoming* attested messages: MCraft's chat has no hook to re-render a
