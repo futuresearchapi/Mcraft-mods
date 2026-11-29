@@ -1594,25 +1594,38 @@ var sha3_224 = (input) => {
   return digest;
 };
 
+// chipmunk.chipmunkmod/src/messaging.js
+var EXTRAS_MESSAGE_CHANNEL = "extras:message";
+var ATTESTATION_CHANNEL = "chat-attestation/v1:stream";
+var END_OF_NAME_MASK = 128;
+var encodeChannelName = (name) => {
+  const bytes = Buffer.alloc(name.length);
+  for (let index = 0; index < name.length; index++) bytes[index] = name.charCodeAt(index) & 127;
+  bytes[name.length - 1] |= END_OF_NAME_MASK;
+  return bytes;
+};
+var sendMessagingPayload = (channelName, data) => {
+  const bot = getBot();
+  const client = bot?._client;
+  if (!client || typeof client.write !== "function") return false;
+  if (typeof Buffer === "undefined") return false;
+  if (channelName.length === 0 || channelName.length > 255) return false;
+  for (let index = 0; index < channelName.length; index++) {
+    if (channelName.charCodeAt(index) > 126) return false;
+  }
+  try {
+    const packet = Buffer.concat([encodeChannelName(channelName), Buffer.from(data)]);
+    client.write("custom_payload", { channel: EXTRAS_MESSAGE_CHANNEL, data: packet });
+    return true;
+  } catch (error) {
+    console.warn("[chipmunkmod] could not send a messaging payload", error);
+    return false;
+  }
+};
+
 // chipmunk.chipmunkmod/src/attestation.js
 var ATTESTATION_SEED_KEY = "chipmunkmod:attestation-seed";
 var ATTESTATION_PERIOD_MS = 1e4;
-var ATTESTATION_MESSAGE_LIMIT = 256;
-var CHAT_ENCODING = (() => {
-  const table = [];
-  for (let codepoint = 33; codepoint < 126 && table.length < 256; codepoint++) {
-    if (codepoint !== 38 && codepoint !== 167) table.push(codepoint);
-  }
-  for (let codepoint = 161; table.length < 256; codepoint++) {
-    if (codepoint !== 167) table.push(codepoint);
-  }
-  return table;
-})();
-var encodeChatPayload = (bytes) => {
-  let result = "";
-  for (const byte of bytes) result += String.fromCodePoint(CHAT_ENCODING[byte]);
-  return result;
-};
 var getAttestation = async () => {
   if (state.attestation.ready) return state.attestation;
   if (!globalThis.crypto?.subtle) throw new Error("WebCrypto is not available, chat attestation is off");
@@ -1656,22 +1669,26 @@ var warnAttestationOnce = (message) => {
   printError(message);
 };
 var sendAttestedChat = async (message) => {
-  let inline;
+  if (!sendMessagingAvailable()) {
+    warnAttestationOnce("Chat attestation needs the server to run the extras messaging plugin; sending it unattested.");
+    return false;
+  }
+  let attesting;
   try {
-    const { payload } = await buildAttestationPayload(message);
-    inline = `$$${message}$$${encodeChatPayload(payload)}`;
+    attesting = await buildAttestationPayload(message);
   } catch (error) {
     warnAttestationOnce(`Chat attestation failed: ${error?.message ?? error}`);
-    sendPlainChat(message);
-    return;
+    return false;
   }
-  if (inline.length > ATTESTATION_MESSAGE_LIMIT) {
-    warnAttestationOnce("This message is too long to attest, sending it unattested.");
-    sendPlainChat(message);
-    return;
+  if (!sendMessagingPayload(ATTESTATION_CHANNEL, concatBytes(attesting.contentHash, attesting.payload))) {
+    warnAttestationOnce("Chat attestation could not be sent; sending the message unattested.");
+    return false;
   }
-  const bot = getBot();
-  if (bot) state.originalChat.call(bot, inline);
+  return true;
+};
+var sendMessagingAvailable = () => {
+  const bot = globalThis.bot;
+  return Boolean(bot && typeof bot._client?.write === "function");
 };
 var stripAttestationText = (text) => {
   const match = /\$\$([\s\S]*?)\$\$([\s\S]*)$/.exec(text);
@@ -2580,7 +2597,11 @@ var patchedChat = function(message, ...args) {
     return;
   }
   if (getBoolSetting("chatAttestation", false) && !message.startsWith("/")) {
-    void sendAttestedChat(message);
+    const bot = this;
+    void sendAttestedChat(message).catch((error) => console.warn("[chipmunkmod] chat attestation failed", error)).finally(() => {
+      if (shouldSendCustomChat(message)) sendCustomChat(message);
+      else state.originalChat?.apply(bot, [message, ...args]);
+    });
     return;
   }
   if (shouldSendCustomChat(message)) {
@@ -2657,7 +2678,7 @@ var registerAttestCommand = () => {
         const attestation = await getAttestation();
         printChat(`Chat attestation is ${enabled ? "on" : "off"}`);
         printChat({
-          text: "Delivery: inline $$message$$payload (clients without the mod see the wrapper)",
+          text: "Delivery: extras:message over chat-attestation/v1:stream (chat text stays as typed)",
           color: "gray"
         });
         printChat({ text: `Public key: ${bytesToBase64(attestation.publicKey)}`, color: "gray" });
