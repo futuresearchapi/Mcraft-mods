@@ -1598,7 +1598,6 @@ var sha3_224 = (input) => {
 var ATTESTATION_SEED_KEY = "chipmunkmod:attestation-seed";
 var ATTESTATION_PERIOD_MS = 1e4;
 var ATTESTATION_MESSAGE_LIMIT = 256;
-var ATTESTATION_CHANNEL = "chat-attestation/v1:stream";
 var CHAT_ENCODING = (() => {
   const table = [];
   for (let codepoint = 33; codepoint < 126 && table.length < 256; codepoint++) {
@@ -1651,40 +1650,28 @@ var buildAttestationPayload = async (content) => {
   );
   return { payload, contentHash: sha3_224(messageBytes).slice(0, 16) };
 };
-var sendPayloadOverChannel = (payload, contentHash) => {
-  const client = getBot()?._client;
-  if (!client || typeof client.write !== "function") return false;
-  try {
-    client.write("custom_payload", {
-      channel: ATTESTATION_CHANNEL,
-      data: concatBytes(contentHash, payload)
-    });
-    return true;
-  } catch (error) {
-    return false;
-  }
-};
 var warnAttestationOnce = (message) => {
   if (state.attestation.warned) return;
   state.attestation.warned = true;
   printError(message);
 };
 var sendAttestedChat = async (message) => {
+  let inline;
   try {
-    const { payload, contentHash } = await buildAttestationPayload(message);
-    const inline = getBoolSetting("chatAttestationFallback", false) ? `$$${message}$$${encodeChatPayload(payload)}` : null;
-    if (inline && inline.length > ATTESTATION_MESSAGE_LIMIT) {
-      warnAttestationOnce("This message is too long to attest, sending it unattested.");
-      sendPlainChat(message);
-      return;
-    }
-    if (!inline) sendPayloadOverChannel(payload, contentHash);
-    const bot = getBot();
-    if (bot) state.originalChat.call(bot, inline ?? message);
+    const { payload } = await buildAttestationPayload(message);
+    inline = `$$${message}$$${encodeChatPayload(payload)}`;
   } catch (error) {
     warnAttestationOnce(`Chat attestation failed: ${error?.message ?? error}`);
     sendPlainChat(message);
+    return;
   }
+  if (inline.length > ATTESTATION_MESSAGE_LIMIT) {
+    warnAttestationOnce("This message is too long to attest, sending it unattested.");
+    sendPlainChat(message);
+    return;
+  }
+  const bot = getBot();
+  if (bot) state.originalChat.call(bot, inline);
 };
 var stripAttestationText = (text) => {
   const match = /\$\$([\s\S]*?)\$\$([\s\S]*)$/.exec(text);
@@ -2667,11 +2654,10 @@ var registerAttestCommand = () => {
     switch ((subcommand || "status").toLowerCase()) {
       case "status": {
         const enabled = getBoolSetting("chatAttestation", false);
-        const fallback = getBoolSetting("chatAttestationFallback", false);
         const attestation = await getAttestation();
         printChat(`Chat attestation is ${enabled ? "on" : "off"}`);
         printChat({
-          text: fallback ? "Delivery: inline $$message$$payload (visible to clients without the mod)" : "Delivery: plain chat + chat-attestation channel",
+          text: "Delivery: inline $$message$$payload (clients without the mod see the wrapper)",
           color: "gray"
         });
         printChat({ text: `Public key: ${bytesToBase64(attestation.publicKey)}`, color: "gray" });
