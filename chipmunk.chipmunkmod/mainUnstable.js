@@ -106,6 +106,9 @@ var createState = () => ({
   },
   /** @type {Set<string>} */
   filterKicked: /* @__PURE__ */ new Set(),
+  /** chatFilter.js: the wrapped bot.emit that hides command-set messages. */
+  /** @type {{ installed: boolean, originalEmit: any, wrappedEmit: any } | null} */
+  chatFilter: null,
   /** ChomeNSBotCommandSuggestions state */
   suggestions: {
     /** @type {string | null} */
@@ -143,7 +146,15 @@ var createState = () => ({
     timer: null,
     placing: false,
     /** @type {string | null} */
-    oldDimension: null
+    oldDimension: null,
+    refillCooldown: 0,
+    chatFillCooldown: 0,
+    /** 'auto' (always-active) or 'redstone' (pulse); calibrated against the server. */
+    executionMode: "auto",
+    modeVerified: false,
+    placingArea: false,
+    /** @type {string} */
+    lastError: ""
   },
   music: {
     playing: false,
@@ -287,9 +298,11 @@ var CORE_READY_MS = 75;
 var CORE_COMMAND_LIMIT = 32767;
 var CORE_QUERY_TIMEOUT_MS = 2e3;
 var CORE_PLACE_SETTLE_MS = 50;
+var CORE_VERIFY_MS = 800;
+var coreGeneration = 0;
+var sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 var CORE_RELATIVE_AREA = { minX: 0, minY: 0, minZ: 0, maxX: 15, maxY: 0, maxZ: 15 };
 var MODE_AUTO = 1;
-var MODE_REDSTONE = 2;
 var FLAG_TRACK_OUTPUT = 1;
 var FLAG_AUTOMATIC = 4;
 var CORE_BLOCK_NAMES = /* @__PURE__ */ new Set(["command_block", "chain_command_block", "repeating_command_block"]);
@@ -308,8 +321,9 @@ var coreCanUse = () => hasInfiniteMaterials() && canUseGameMasterBlocks();
 var coreIsKaboom = () => {
   const commands = state.serverCommands;
   if (!commands) return false;
-  const checked = state.opKnown ? "extras:prefix" : "minecraft:op";
-  return commands.has(checked) || commands.has(`/${checked}`);
+  return ["extras:prefix", "extras:username", "minecraft:op"].some(
+    (name) => commands.has(name) || commands.has(`/${name}`)
+  );
 };
 var coreIsSingleBlock = () => Boolean(state.core?.isSingleBlock);
 var coreStatus = () => ({
@@ -324,7 +338,9 @@ var coreStatus = () => ({
   block: state.core.block,
   withPos: state.core.withPos,
   queued: state.core.queue.length,
-  refillTries: state.core.refillTries
+  refillTries: state.core.refillTries,
+  areaFilled: coreAreaHasBlocks(),
+  lastError: state.core.lastError
 });
 var coreWriteCommandBlock = (position, command, mode, flags) => {
   const bot = getBot();
@@ -337,17 +353,21 @@ var coreWriteCommandBlock = (position, command, mode, flags) => {
   });
 };
 var coreSendCommand = (position, command, trackOutput) => {
-  if (coreIsKaboom()) {
-    coreWriteCommandBlock(
-      position,
-      command,
-      MODE_AUTO,
-      (trackOutput ? FLAG_TRACK_OUTPUT : 0) | FLAG_AUTOMATIC
-    );
-    return;
-  }
-  coreWriteCommandBlock(position, "", MODE_REDSTONE, trackOutput ? FLAG_TRACK_OUTPUT : 0);
-  coreWriteCommandBlock(position, command, MODE_REDSTONE, trackOutput ? FLAG_TRACK_OUTPUT : 0);
+  coreWriteCommandBlock(
+    position,
+    command,
+    MODE_AUTO,
+    (trackOutput ? FLAG_TRACK_OUTPUT : 0) | FLAG_AUTOMATIC
+  );
+  if (coreIsKaboom()) return;
+  const delay = Math.max(150, CORE_TICK_MS + coreNextTickWaitTime());
+  setTimeout(() => {
+    if (state.finished) return;
+    try {
+      coreWriteCommandBlock(position, "", MODE_AUTO, trackOutput ? FLAG_TRACK_OUTPUT : 0);
+    } catch {
+    }
+  }, delay);
 };
 var coreSetInventorySlot = async (slot, item) => {
   const bot = getBot();
@@ -475,6 +495,50 @@ var coreMove = (position) => {
     if (state.finished) return;
     state.core.ready = true;
   }, CORE_READY_MS);
+  const generation = coreGeneration;
+  setTimeout(() => {
+    if (state.finished || generation !== coreGeneration) return;
+    void coreVerifyArea(generation);
+  }, CORE_VERIFY_MS);
+};
+var coreVerifyArea = async (generation = coreGeneration) => {
+  if (state.core.placingArea) return;
+  state.core.placingArea = true;
+  try {
+    await sleep(CORE_VERIFY_MS);
+    if (!state.core.running || generation !== coreGeneration || !state.core.withPos) return;
+    if (coreAreaHasBlocks()) return;
+    if (!coreFillThroughChat()) {
+      state.core.lastError = "the fill command does not fit in a chat message";
+      return;
+    }
+    await sleep(CORE_VERIFY_MS);
+    if (generation !== coreGeneration) return;
+    if (!coreAreaHasBlocks()) {
+      state.core.lastError = "the area is still empty: /fill needs op and creative";
+    }
+  } finally {
+    state.core.placingArea = false;
+  }
+};
+var coreAreaHasBlocks = () => {
+  const bot = getBot();
+  const box = state.core.withPos;
+  if (!bot || typeof bot.blockAt !== "function" || !box) return false;
+  const positions = [
+    { x: box.minX, y: box.minY, z: box.minZ },
+    { x: box.maxX, y: box.maxY, z: box.maxZ },
+    { x: box.minX + Math.floor((box.maxX - box.minX) / 2), y: box.minY, z: box.minZ }
+  ];
+  return positions.some((position) => CORE_BLOCK_NAMES.has(bot.blockAt(position)?.name));
+};
+var coreFillThroughChat = () => {
+  const box = state.core.withPos;
+  if (!box) return false;
+  if (Date.now() < state.core.chatFillCooldown) return false;
+  if (!sendCommand(fillCommand(box, "command_block"))) return false;
+  state.core.chatFillCooldown = Date.now() + 2e3;
+  return true;
 };
 var coreResetIfNeeded = () => {
   const bot = getBot();
@@ -506,15 +570,17 @@ var coreRefill = async () => {
   if (!state.core.withPos) return;
   if (!hasInfiniteMaterials() || !canUseGameMasterBlocks()) return;
   if (!bot?._client || !bot.entity) return;
+  if (Date.now() < state.core.refillCooldown) return;
   const command = fillCommand(state.core.withPos, "command_block");
   if (state.core.refillTries > 5) {
-    sendCommand(command);
+    coreFillThroughChat();
     state.core.refillTries = 0;
     return;
   }
   if (state.core.placing) return;
   state.core.refillTries++;
-  await coreRunPlaceBlock(command, true, true);
+  const placed = await coreRunPlaceBlock(command, false, true);
+  if (!placed) state.core.refillCooldown = Date.now() + 1e3;
 };
 var coreIncrementCurrentBlock = () => {
   if (!state.core.withPos || !state.core.block) return;
@@ -628,7 +694,7 @@ var coreFindBlockLocation = () => {
         if (!block) continue;
         if (CORE_BLOCK_NAMES.has(block.name)) continue;
         if (block.name.includes("falling") || block.name === "sand" || block.name === "gravel") continue;
-        if (!(block.boundingBox === "empty" || block.diggable)) continue;
+        if (block.boundingBox !== "empty") continue;
         const below = bot.blockAt({ x, y: y - 1, z });
         if (!below || below.boundingBox === "empty") continue;
         return { position, reference: { x, y: y - 1, z } };
@@ -693,6 +759,9 @@ var coreRunPlaceBlock = async (command, fallbackToChat, replaceOldBlock) => {
       throw new Error("no block to place against");
     }
     await new Promise((resolve) => setTimeout(resolve, CORE_PLACE_SETTLE_MS));
+    if (!CORE_BLOCK_NAMES.has(bot_.blockAt(spot.position)?.name)) {
+      throw new Error("the server did not place the command block");
+    }
     coreWriteCommandBlock(spot.position, command, MODE_AUTO, FLAG_AUTOMATIC);
   } catch (error) {
     console.warn("[chipmunkmod] core placement failed, falling back to chat", error);
@@ -717,6 +786,7 @@ var coreRunPlaceBlock = async (command, fallbackToChat, replaceOldBlock) => {
   return spot.position;
 };
 var coreCleanup = () => {
+  coreGeneration++;
   if (state.core.timer) clearInterval(state.core.timer);
   state.core.timer = null;
   state.core.running = false;
@@ -1511,6 +1581,204 @@ var stripAttestationFromMessage = (jsonMsg) => {
   }
 };
 
+// chipmunk.chipmunkmod/src/suggestions.js
+var BOT_SELECTOR_ID = "chomens_bot_selector";
+var REQUEST_SUGGESTIONS_ID = "chomens_bot_request_command_suggestion";
+var REQUEST_RETRY_MS = 5e3;
+var plainOrNull = (component) => {
+  if (typeof component === "string") return component;
+  if (!component || typeof component !== "object") return null;
+  if (typeof component.text !== "string") return null;
+  return component.text;
+};
+var componentJson = (message) => {
+  if (typeof message === "string") {
+    try {
+      return JSON.parse(message);
+    } catch {
+      return null;
+    }
+  }
+  if (!message || typeof message !== "object") return null;
+  if (message.json && typeof message.json === "object") return message.json;
+  return message;
+};
+var siblingsOf = (component) => {
+  if (!component || typeof component !== "object") return [];
+  if (Array.isArray(component.extra)) return component.extra;
+  if (Array.isArray(component.with)) return component.with;
+  return [];
+};
+var findTranslatable = (component) => {
+  if (!component || typeof component !== "object") return null;
+  if (typeof component.translate === "string") return component;
+  for (const child of siblingsOf(component)) {
+    const found = findTranslatable(child);
+    if (found) return found;
+  }
+  return null;
+};
+var handleActionBar = (packet) => {
+  const component = findTranslatable(componentJson(packet));
+  if (!component) return;
+  if (component.translate !== "") return;
+  const args = Array.isArray(component.with) ? component.with : [];
+  if (args.length !== 2) return;
+  const id = plainOrNull(args[0]);
+  const selector = plainOrNull(args[1]);
+  if (id !== BOT_SELECTOR_ID || !selector) return;
+  const changed = state.suggestions.botSelector !== selector;
+  state.suggestions.botSelector = selector;
+  if (changed && !state.suggestions.received) requestSuggestions();
+};
+var parseBotCommand = (component) => {
+  const name = plainOrNull(component);
+  if (name === null) return null;
+  const children = siblingsOf(component);
+  if (children.length < 2) return null;
+  const trustLevel = plainOrNull(children[0]);
+  if (!trustLevel) return null;
+  if (!["PUBLIC", "TRUSTED", "ADMIN", "OWNER"].includes(trustLevel)) return null;
+  const hasAliasesString = plainOrNull(children[1]);
+  if (hasAliasesString === null) return null;
+  const aliases = hasAliasesString === "true" ? children.slice(2).map(plainOrNull).filter(Boolean) : [];
+  return { name, trustLevel, aliases };
+};
+var isSuggestionsReply = (message) => {
+  const json = componentJson(message);
+  if (!json) return false;
+  const children = siblingsOf(json);
+  if (children.length < 2) return false;
+  return plainOrNull(children[0]) === REQUEST_SUGGESTIONS_ID;
+};
+var handleSuggestionsMessage = (message) => {
+  const json = componentJson(message);
+  if (!json) return false;
+  const children = siblingsOf(json);
+  if (!children.length) return false;
+  if (plainOrNull(children[0]) !== REQUEST_SUGGESTIONS_ID) return false;
+  state.suggestions.commands = children.slice(1).map(parseBotCommand).filter(Boolean);
+  state.suggestions.received = true;
+  return true;
+};
+var requestSuggestions = () => {
+  const bot = getBot();
+  const selector = state.suggestions.botSelector;
+  if (!bot || !selector) return false;
+  const uuid = bot.player?.uuid ?? bot.entity?.uuid ?? "";
+  const component = { text: REQUEST_SUGGESTIONS_ID, extra: [{ text: uuid ? uuidSelector(uuid) : "@s" }] };
+  const command = `${coreIsKaboom() ? "minecraft:tellraw" : "tellraw"} ${selector} ${JSON.stringify(component)}`;
+  if (coreRun(command)) return true;
+  return sendCommand(command);
+};
+var suggestionsFor = (text) => {
+  const value = String(text ?? "");
+  if (value.includes(" ")) return null;
+  const botPrefix2 = getStringSetting("chomensPrefix", "*");
+  if (botPrefix2 && value.startsWith(botPrefix2)) {
+    const names = state.suggestions.commands.map((command) => botPrefix2 + command.name);
+    if (!names.length) return null;
+    return names.filter((name) => name.toLowerCase().startsWith(value.toLowerCase()));
+  }
+  const clientPrefix = getCommandPrefix();
+  if (clientPrefix && value.startsWith(clientPrefix)) {
+    const names = [...state.commands.keys()].map((name) => clientPrefix + name);
+    return names.filter((name) => name.toLowerCase().startsWith(value.toLowerCase()));
+  }
+  return null;
+};
+var botPrefix = () => getStringSetting("chomensPrefix", "*");
+var installTabComplete = (bot) => {
+  if (!bot || typeof bot.tabComplete !== "function") return;
+  if (state.suggestions.wrappedTabComplete) return;
+  const original = bot.tabComplete;
+  const wrapped = function(text, ...rest) {
+    const completions = suggestionsFor(String(text ?? ""));
+    if (completions) return Promise.resolve(completions);
+    return original.apply(this, [text, ...rest]);
+  };
+  state.suggestions.originalTabComplete = original;
+  state.suggestions.wrappedTabComplete = wrapped;
+  bot.tabComplete = wrapped;
+};
+var uninstallTabComplete = (bot) => {
+  const wrapped = state.suggestions.wrappedTabComplete;
+  if (!wrapped || !bot) return;
+  if (bot.tabComplete === wrapped) bot.tabComplete = state.suggestions.originalTabComplete;
+  state.suggestions.wrappedTabComplete = null;
+  state.suggestions.originalTabComplete = null;
+};
+var suggestionsRetryInterval = () => REQUEST_RETRY_MS;
+var resetSuggestions = () => {
+  state.suggestions.botSelector = null;
+  state.suggestions.commands = [];
+  state.suggestions.received = false;
+};
+var printSuggestionsStatus = () => {
+  const { botSelector, commands, received } = state.suggestions;
+  if (!botSelector) return printError("No ChomeNS bot selector yet: the bot has not spoken on this server.");
+  printChat({ text: `Bot selector: ${botSelector}`, color: "gray" });
+  if (!received) return printError("No command list yet: waiting for the bot to answer.");
+  printChat({
+    text: `${commands.length} bot commands: ${commands.map((command) => botPrefix() + command.name).join(", ")}`,
+    color: "gray"
+  });
+};
+
+// chipmunk.chipmunkmod/src/chatFilter.js
+var SECTION_SIGN = /§./g;
+var componentText2 = (component) => {
+  if (component === null || component === void 0) return "";
+  if (typeof component === "string") return component;
+  if (typeof component !== "object") return "";
+  let text = "";
+  if (typeof component.text === "string") text += component.text;
+  if (typeof component.translate === "string") text += component.translate;
+  if (Array.isArray(component.with)) text += component.with.map(componentText2).join("");
+  if (Array.isArray(component.extra)) text += component.extra.map(componentText2).join("");
+  return text;
+};
+var plainText = (jsonMsg) => {
+  if (jsonMsg === null || jsonMsg === void 0) return "";
+  if (typeof jsonMsg === "string") return jsonMsg.replace(SECTION_SIGN, "");
+  if (jsonMsg.json && typeof jsonMsg.json === "object") return componentText2(jsonMsg.json).replace(SECTION_SIGN, "");
+  try {
+    return String(jsonMsg.toString()).replace(SECTION_SIGN, "");
+  } catch {
+    return "";
+  }
+};
+var COMMAND_SET_PATTERNS = [/^Command set: /, /^قيادة المجموعة: /];
+var shouldHideMessage = (jsonMsg) => {
+  if (isSuggestionsReply(jsonMsg)) return true;
+  const text = plainText(jsonMsg);
+  if (!text) return false;
+  if (COMMAND_SET_PATTERNS.some((pattern) => pattern.test(text))) return true;
+  if (state.rainbow?.enabled && (text.startsWith("Your nickname is now ") || text.startsWith("Nickname changed."))) {
+    return true;
+  }
+  return false;
+};
+var installMessageFilter = (bot) => {
+  if (!bot || typeof bot.emit !== "function") return;
+  if (state.chatFilter?.installed) return;
+  const original = bot.emit;
+  const wrapped = function(event, ...args) {
+    if (event !== "message") return original.apply(this, [event, ...args]);
+    original.call(this, "chipmunkmod:message", ...args);
+    if (shouldHideMessage(args[0])) return false;
+    return original.apply(this, [event, ...args]);
+  };
+  state.chatFilter = { installed: true, originalEmit: original, wrappedEmit: wrapped };
+  bot.emit = wrapped;
+};
+var uninstallMessageFilter = (bot) => {
+  const filter = state.chatFilter;
+  if (!filter?.installed || !bot) return;
+  if (bot.emit === filter.wrappedEmit) bot.emit = filter.originalEmit;
+  state.chatFilter = null;
+};
+
 // chipmunk.chipmunkmod/src/commands/registry.js
 var registerCommand = (name, usage, description, run) => {
   state.commands.set(name, { usage, description, run });
@@ -2134,143 +2402,6 @@ var loadSongFromUrl = async (url) => {
   return parseNbs(bytes, url.split("/").pop() || "song");
 };
 
-// chipmunk.chipmunkmod/src/suggestions.js
-var BOT_SELECTOR_ID = "chomens_bot_selector";
-var REQUEST_SUGGESTIONS_ID = "chomens_bot_request_command_suggestion";
-var REQUEST_RETRY_MS = 5e3;
-var plainOrNull = (component) => {
-  if (typeof component === "string") return component;
-  if (!component || typeof component !== "object") return null;
-  if (typeof component.text !== "string") return null;
-  return component.text;
-};
-var componentJson = (message) => {
-  if (typeof message === "string") {
-    try {
-      return JSON.parse(message);
-    } catch {
-      return null;
-    }
-  }
-  if (!message || typeof message !== "object") return null;
-  if (message.json && typeof message.json === "object") return message.json;
-  return message;
-};
-var siblingsOf = (component) => {
-  if (!component || typeof component !== "object") return [];
-  if (Array.isArray(component.extra)) return component.extra;
-  if (Array.isArray(component.with)) return component.with;
-  return [];
-};
-var findTranslatable = (component) => {
-  if (!component || typeof component !== "object") return null;
-  if (typeof component.translate === "string") return component;
-  for (const child of siblingsOf(component)) {
-    const found = findTranslatable(child);
-    if (found) return found;
-  }
-  return null;
-};
-var handleActionBar = (packet) => {
-  const component = findTranslatable(componentJson(packet));
-  if (!component) return;
-  if (component.translate !== "") return;
-  const args = Array.isArray(component.with) ? component.with : [];
-  if (args.length !== 2) return;
-  const id = plainOrNull(args[0]);
-  const selector = plainOrNull(args[1]);
-  if (id !== BOT_SELECTOR_ID || !selector) return;
-  const changed = state.suggestions.botSelector !== selector;
-  state.suggestions.botSelector = selector;
-  if (changed && !state.suggestions.received) requestSuggestions();
-};
-var parseBotCommand = (component) => {
-  const name = plainOrNull(component);
-  if (name === null) return null;
-  const children = siblingsOf(component);
-  if (children.length < 2) return null;
-  const trustLevel = plainOrNull(children[0]);
-  if (!trustLevel) return null;
-  if (!["PUBLIC", "TRUSTED", "ADMIN", "OWNER"].includes(trustLevel)) return null;
-  const hasAliasesString = plainOrNull(children[1]);
-  if (hasAliasesString === null) return null;
-  const aliases = hasAliasesString === "true" ? children.slice(2).map(plainOrNull).filter(Boolean) : [];
-  return { name, trustLevel, aliases };
-};
-var handleSuggestionsMessage = (message) => {
-  const json = componentJson(message);
-  if (!json) return false;
-  const children = siblingsOf(json);
-  if (!children.length) return false;
-  if (plainOrNull(children[0]) !== REQUEST_SUGGESTIONS_ID) return false;
-  state.suggestions.commands = children.slice(1).map(parseBotCommand).filter(Boolean);
-  state.suggestions.received = true;
-  return true;
-};
-var requestSuggestions = () => {
-  const bot = getBot();
-  const selector = state.suggestions.botSelector;
-  if (!bot || !selector) return false;
-  const uuid = bot.player?.uuid ?? bot.entity?.uuid ?? "";
-  const component = { text: REQUEST_SUGGESTIONS_ID, extra: [{ text: uuid ? uuidSelector(uuid) : "@s" }] };
-  const command = `${coreIsKaboom() ? "minecraft:tellraw" : "tellraw"} ${selector} ${JSON.stringify(component)}`;
-  if (coreRun(command)) return true;
-  return sendCommand(command);
-};
-var suggestionsFor = (text) => {
-  const value = String(text ?? "");
-  if (value.includes(" ")) return null;
-  const botPrefix2 = getStringSetting("chomensPrefix", "*");
-  if (botPrefix2 && value.startsWith(botPrefix2)) {
-    const names = state.suggestions.commands.map((command) => botPrefix2 + command.name);
-    if (!names.length) return null;
-    return names.filter((name) => name.toLowerCase().startsWith(value.toLowerCase()));
-  }
-  const clientPrefix = getCommandPrefix();
-  if (clientPrefix && value.startsWith(clientPrefix)) {
-    const names = [...state.commands.keys()].map((name) => clientPrefix + name);
-    return names.filter((name) => name.toLowerCase().startsWith(value.toLowerCase()));
-  }
-  return null;
-};
-var botPrefix = () => getStringSetting("chomensPrefix", "*");
-var installTabComplete = (bot) => {
-  if (!bot || typeof bot.tabComplete !== "function") return;
-  if (state.suggestions.wrappedTabComplete) return;
-  const original = bot.tabComplete;
-  const wrapped = function(text, ...rest) {
-    const completions = suggestionsFor(String(text ?? ""));
-    if (completions) return Promise.resolve(completions);
-    return original.apply(this, [text, ...rest]);
-  };
-  state.suggestions.originalTabComplete = original;
-  state.suggestions.wrappedTabComplete = wrapped;
-  bot.tabComplete = wrapped;
-};
-var uninstallTabComplete = (bot) => {
-  const wrapped = state.suggestions.wrappedTabComplete;
-  if (!wrapped || !bot) return;
-  if (bot.tabComplete === wrapped) bot.tabComplete = state.suggestions.originalTabComplete;
-  state.suggestions.wrappedTabComplete = null;
-  state.suggestions.originalTabComplete = null;
-};
-var suggestionsRetryInterval = () => REQUEST_RETRY_MS;
-var resetSuggestions = () => {
-  state.suggestions.botSelector = null;
-  state.suggestions.commands = [];
-  state.suggestions.received = false;
-};
-var printSuggestionsStatus = () => {
-  const { botSelector, commands, received } = state.suggestions;
-  if (!botSelector) return printError("No ChomeNS bot selector yet: the bot has not spoken on this server.");
-  printChat({ text: `Bot selector: ${botSelector}`, color: "gray" });
-  if (!received) return printError("No command list yet: waiting for the bot to answer.");
-  printChat({
-    text: `${commands.length} bot commands: ${commands.map((command) => botPrefix() + command.name).join(", ")}`,
-    color: "gray"
-  });
-};
-
 // chipmunk.chipmunkmod/src/bot.js
 var addBotListener = (bot, event, handler) => {
   if (typeof bot.on !== "function") return;
@@ -2344,6 +2475,7 @@ var detachFromBot = () => {
   state.clientListeners = [];
   const bot = state.attachedBot;
   if (bot) uninstallTabComplete(bot);
+  if (bot) uninstallMessageFilter(bot);
   if (bot && state.originalChat && bot.chat === patchedChat) bot.chat = state.originalChat;
   state.attachedBot = null;
   state.originalChat = null;
@@ -2355,8 +2487,9 @@ var attachToBot = (bot) => {
   state.attachedBot = bot;
   state.originalChat = bot.chat;
   bot.chat = patchedChat;
-  addBotListener(bot, "message", onChatMessage);
-  addBotListener(bot, "message", handleSuggestionsMessage);
+  installMessageFilter(bot);
+  addBotListener(bot, "chipmunkmod:message", onChatMessage);
+  addBotListener(bot, "chipmunkmod:message", handleSuggestionsMessage);
   addBotListener(bot, "actionBar", handleActionBar);
   addBotListener(bot, "end", onBotEnd);
   addBotListener(bot, "physicsTick", coreResetIfNeeded);
@@ -2547,9 +2680,10 @@ var registerCoreCommand = () => {
             `Core: ${status.enabled ? "on" : "off"} | ready: ${status.ready ? "yes" : "no"} | blocks: ${status.blocks} | queued: ${status.queued} | kaboom: ${status.kaboom ? "yes" : "no"}`
           );
           printChat({
-            text: `Creative: ${status.available ? "yes" : "no"} | fill commands: ${status.runFillCommand ? "on" : "off"} | origin: ${status.origin ? `${status.origin.x} ${status.origin.y} ${status.origin.z}` : "none"}`,
+            text: `Creative: ${status.available ? "yes" : "no"} | fill commands: ${status.runFillCommand ? "on" : "off"} | area filled: ${status.areaFilled ? "yes" : "no"} | origin: ${status.origin ? `${status.origin.x} ${status.origin.y} ${status.origin.z}` : "none"}`,
             color: "gray"
           });
+          if (status.lastError) printError(`Core: ${status.lastError}`);
           return;
         }
         case "place":

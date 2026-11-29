@@ -85,9 +85,11 @@ export const registerCoreCommand = () => {
           )
           printChat({
             text: `Creative: ${status.available ? 'yes' : 'no'} | fill commands: ${status.runFillCommand ? 'on' : 'off'}`
+              + ` | area filled: ${status.areaFilled ? 'yes' : 'no'}`
               + ` | origin: ${status.origin ? `${status.origin.x} ${status.origin.y} ${status.origin.z}` : 'none'}`,
             color: 'gray',
           })
+          if (status.lastError) printError(`Core: ${status.lastError}`)
           return
         }
         case 'place':

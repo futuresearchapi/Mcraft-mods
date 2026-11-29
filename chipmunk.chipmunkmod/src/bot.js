@@ -1,5 +1,6 @@
 //@ts-check
 import { sendAttestedChat, stripAttestationFromMessage } from './attestation.js'
+import { installMessageFilter, uninstallMessageFilter } from './chatFilter.js'
 import { coreInit, coreResetIfNeeded, coreStop } from './commandCore.js'
 import { runClientCommand } from './commands/registry.js'
 import { sendCustomChat, shouldSendCustomChat } from './customChat.js'
@@ -120,6 +121,7 @@ export const detachFromBot = () => {
 
   const bot = state.attachedBot
   if (bot) uninstallTabComplete(bot)
+  if (bot) uninstallMessageFilter(bot)
   if (bot && state.originalChat && bot.chat === patchedChat) bot.chat = state.originalChat
   state.attachedBot = null
   state.originalChat = null
@@ -135,8 +137,12 @@ export const attachToBot = (bot) => {
   state.originalChat = bot.chat
   bot.chat = patchedChat
 
-  addBotListener(bot, 'message', onChatMessage)
-  addBotListener(bot, 'message', handleSuggestionsMessage)
+  // Command-set confirmations, rainbow nickname lines and the bot's suggestion
+  // reply stay out of MCraft's chat (ClientPacketListenerMixin does the same).
+  installMessageFilter(bot)
+
+  addBotListener(bot, 'chipmunkmod:message', onChatMessage)
+  addBotListener(bot, 'chipmunkmod:message', handleSuggestionsMessage)
   addBotListener(bot, 'actionBar', handleActionBar)
   addBotListener(bot, 'end', onBotEnd)
   // LocalPlayerMixin: every client tick, move the core if it fell out of range.

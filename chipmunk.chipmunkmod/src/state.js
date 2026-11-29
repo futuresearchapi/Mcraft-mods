@@ -61,6 +61,9 @@ export const createState = () => ({
   },
   /** @type {Set<string>} */
   filterKicked: new Set(),
+  /** chatFilter.js: the wrapped bot.emit that hides command-set messages. */
+  /** @type {{ installed: boolean, originalEmit: any, wrappedEmit: any } | null} */
+  chatFilter: null,
   /** ChomeNSBotCommandSuggestions state */
   suggestions: {
     /** @type {string | null} */
@@ -99,6 +102,14 @@ export const createState = () => ({
     placing: false,
     /** @type {string | null} */
     oldDimension: null,
+    refillCooldown: 0,
+    chatFillCooldown: 0,
+    /** 'auto' (always-active) or 'redstone' (pulse); calibrated against the server. */
+    executionMode: 'auto',
+    modeVerified: false,
+    placingArea: false,
+    /** @type {string} */
+    lastError: '',
   },
   music: {
     playing: false,

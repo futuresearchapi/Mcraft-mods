@@ -123,17 +123,22 @@ when you change dimension or walk further than the server's simulation distance.
    Y) over `update_command_block`:
 
    ```js
-   // Kaboom: one always-on repeating block per write
    bot._client.write('update_command_block', { location, command, mode: 1, flags: 4 })
-   // anywhere else: pulse it once, like CommandCore.run's redstone pair
-   bot._client.write('update_command_block', { location, command: '', mode: 2, flags: 0 })
-   bot._client.write('update_command_block', { location, command, mode: 2, flags: 0 })
    ```
 
-   `mode: 1` is AUTO, `flags: 4` sets always active. A command may be up to 32,767 characters — the
-   protocol's limit and the same check the Fabric mod makes. The core is `ready` 75 ms after a move,
-   exactly like `CommandCore.move`'s scheduled task.
-5. `.core clear` (and `.core off`) fills the area back to air **through the core itself**, so cleanup
+   `mode: 1` is AUTO and `flags: 4` sets always active, so the block runs on the next server tick.
+   On a server that runs updated blocks once (anything Kaboom-like) that is the whole story, like
+   `CommandCore.run`. Everywhere else an always-active repeating block would run the command every
+   tick, so the command is cleared one tick later; the command may run twice on a slow connection,
+   but it never turns into a chat flood. A command may be up to 32,767 characters — the protocol's
+   limit and the same check the Fabric mod makes. The core is `ready` 75 ms after a move, exactly
+   like `CommandCore.move`'s scheduled task.
+5. 800 ms after a move the port checks whether the area really became command blocks (the client can
+   only see what the server sent). Placement can fail silently — no free hotbar slot, a server that
+   refuses the creative slot write, a spot that is not air. In that case the `/fill` goes out once as
+   a chat command, which is the same fallback the Fabric mod has. `.core status` reports
+   `area filled: yes/no` and the last error, so a silent failure is visible.
+6. `.core clear` (and `.core off`) fills the area back to air **through the core itself**, so cleanup
    is not a chat message either.
 
 `KaboomCheck` is ported too: the server is Kaboom when its command tree has `extras:prefix` (with op)
@@ -208,6 +213,15 @@ you.
 
 Attestation takes priority over custom chat when both are on: a signature has to be attached to the
 real chat message, and a tellraw command carries none.
+
+## Chat noise
+
+`ClientPacketListenerMixin.handleSystemChat` hides a few lines in ChipmunkMod, so the port drops them
+too, before MCraft's chat sees them: the command block confirmation `Command set: …`
+(`advMode.setCommand.success`, which every command-block write produces), the rainbow nickname
+confirmations while rainbow name is on, and the ChomeNS bot's suggestion reply. The mod still receives
+and parses those messages; `bot.emit` is wrapped for `message` events, and the mod's own handlers get
+the raw message on `chipmunkmod:message`. Everything else reaches chat as usual.
 
 ## Bot command suggestions
 

@@ -110,6 +110,15 @@ const parseBotCommand = (component) => {
   return { name, trustLevel, aliases }
 }
 
+/** True when the message is the bot's suggestion reply, so chat can hide it. */
+export const isSuggestionsReply = (message) => {
+  const json = componentJson(message)
+  if (!json) return false
+  const children = siblingsOf(json)
+  if (children.length < 2) return false
+  return plainOrNull(children[0]) === REQUEST_SUGGESTIONS_ID
+}
+
 /**
  * `chatMessageReceived`: the reply's first sibling is the request id, the rest
  * are commands.

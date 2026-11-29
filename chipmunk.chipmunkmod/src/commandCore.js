@@ -26,6 +26,13 @@ const CORE_COMMAND_LIMIT = 32767
 const CORE_QUERY_TIMEOUT_MS = 2000
 /** How long to wait for the server to place the block before writing to it. */
 const CORE_PLACE_SETTLE_MS = 50
+/** How long to wait before deciding that a placed command block never filled the area. */
+const CORE_VERIFY_MS = 800
+
+/** Bumped by cleanup so timers from an old session stop touching the core. */
+let coreGeneration = 0
+
+const sleep = (ms) => new Promise(resolve => setTimeout(resolve, ms))
 
 /**
  * ChipmunkMod's default `core.relativeArea`, in the config loader's format:
@@ -35,7 +42,6 @@ export const CORE_RELATIVE_AREA = { minX: 0, minY: 0, minZ: 0, maxX: 15, maxY: 0
 
 /** `CommandBlockEntity.Mode` ordinals, as the packet sends them: SEQUENCE, AUTO, REDSTONE, CHAIN. */
 const MODE_AUTO = 1
-const MODE_REDSTONE = 2
 
 /** `ServerboundSetCommandBlockPacket` flags: track output, conditional, automatic. */
 const FLAG_TRACK_OUTPUT = 1
@@ -76,15 +82,20 @@ const floorPos = (x, y, z) => ({ x: Math.floor(x), y: Math.floor(y), z: Math.flo
 export const coreCanUse = () => hasInfiniteMaterials() && canUseGameMasterBlocks()
 
 /**
- * KaboomCheck: a server whose command tree knows `extras:prefix` (older
- * Kaboom servers) or `minecraft:op` is Kaboom, so the core may use always-on
- * repeating command blocks. Everywhere else commands are pulsed with redstone.
+ * KaboomCheck: a server whose command tree knows `extras:prefix` (older Kaboom
+ * servers), `extras:username` (used by rainbow name) or `minecraft:op` is
+ * Kaboom. There an updated command block runs once, so the core can leave the
+ * block always-active (ChipmunkMod's AUTO path).
+ *
+ * When the tree is unknown the answer is no: the core then clears the command
+ * after a tick, which works on every server and never repeats forever.
  */
 export const coreIsKaboom = () => {
   const commands = state.serverCommands
   if (!commands) return false
-  const checked = state.opKnown ? 'extras:prefix' : 'minecraft:op'
-  return commands.has(checked) || commands.has(`/${checked}`)
+  return ['extras:prefix', 'extras:username', 'minecraft:op'].some(
+    name => commands.has(name) || commands.has(`/${name}`),
+  )
 }
 
 export const coreIsSingleBlock = () => Boolean(state.core?.isSingleBlock)
@@ -103,6 +114,8 @@ export const coreStatus = () => ({
   withPos: state.core.withPos,
   queued: state.core.queue.length,
   refillTries: state.core.refillTries,
+  areaFilled: coreAreaHasBlocks(),
+  lastError: state.core.lastError,
 })
 
 // ---------------------------------------------------------------------------
@@ -127,21 +140,35 @@ const coreWriteCommandBlock = (position, command, mode, flags) => {
   })
 }
 
-/** `CommandCore.run`'s packet pair, shared by run() and runTracked(). */
+/**
+ * Write a command into a block and make it run once.
+ *
+ * The block is set to AUTO (repeating) with the always-active flag, so it runs
+ * on the next server tick everywhere — `CommandCore.run`'s Kaboom path. On a
+ * server that does not run updated blocks once (anything that is not Kaboom) a
+ * repeating block would keep running the command every tick, so the command is
+ * cleared one tick later; that keeps the core from spamming chat, at the price
+ * of a command possibly running twice on a high-latency connection.
+ */
 const coreSendCommand = (position, command, trackOutput) => {
-  if (coreIsKaboom()) {
-    coreWriteCommandBlock(
-      position,
-      command,
-      MODE_AUTO,
-      (trackOutput ? FLAG_TRACK_OUTPUT : 0) | FLAG_AUTOMATIC,
-    )
-    return
-  }
+  coreWriteCommandBlock(
+    position,
+    command,
+    MODE_AUTO,
+    (trackOutput ? FLAG_TRACK_OUTPUT : 0) | FLAG_AUTOMATIC,
+  )
 
-  // Pulse the block: an empty write resets it, the second write runs the command once.
-  coreWriteCommandBlock(position, '', MODE_REDSTONE, trackOutput ? FLAG_TRACK_OUTPUT : 0)
-  coreWriteCommandBlock(position, command, MODE_REDSTONE, trackOutput ? FLAG_TRACK_OUTPUT : 0)
+  if (coreIsKaboom()) return
+
+  const delay = Math.max(150, CORE_TICK_MS + coreNextTickWaitTime())
+  setTimeout(() => {
+    if (state.finished) return
+    try {
+      coreWriteCommandBlock(position, '', MODE_AUTO, trackOutput ? FLAG_TRACK_OUTPUT : 0)
+    } catch {
+      // The block went away with the area; nothing left to stop.
+    }
+  }, delay)
 }
 
 /** `ServerboundSetCreativeModeSlotPacket` through mineflayer's creative plugin. */
@@ -316,6 +343,67 @@ export const coreMove = (position) => {
     if (state.finished) return
     state.core.ready = true
   }, CORE_READY_MS)
+
+  const generation = coreGeneration
+  setTimeout(() => {
+    if (state.finished || generation !== coreGeneration) return
+    void coreVerifyArea(generation)
+  }, CORE_VERIFY_MS)
+}
+
+/**
+ * CommandCore's check() only knows what the client can see, so after a move the
+ * port also makes sure the area really became command blocks. A creative
+ * placement can silently fail (no slot, an unexpected server, a block that got
+ * replaced); in that case the fill goes out as a chat command instead, which is
+ * the one fallback ChipmunkMod has too.
+ * @param {number} generation
+ */
+export const coreVerifyArea = async (generation = coreGeneration) => {
+  if (state.core.placingArea) return
+  state.core.placingArea = true
+
+  try {
+    await sleep(CORE_VERIFY_MS)
+    if (!state.core.running || generation !== coreGeneration || !state.core.withPos) return
+    if (coreAreaHasBlocks()) return
+
+    if (!coreFillThroughChat()) {
+      state.core.lastError = 'the fill command does not fit in a chat message'
+      return
+    }
+
+    await sleep(CORE_VERIFY_MS)
+    if (generation !== coreGeneration) return
+    if (!coreAreaHasBlocks()) {
+      state.core.lastError = 'the area is still empty: /fill needs op and creative'
+    }
+  } finally {
+    state.core.placingArea = false
+  }
+}
+
+/** True when at least one block of the area is a command block. */
+export const coreAreaHasBlocks = () => {
+  const bot = getBot()
+  const box = state.core.withPos
+  if (!bot || typeof bot.blockAt !== 'function' || !box) return false
+  const positions = [
+    { x: box.minX, y: box.minY, z: box.minZ },
+    { x: box.maxX, y: box.maxY, z: box.maxZ },
+    { x: box.minX + Math.floor((box.maxX - box.minX) / 2), y: box.minY, z: box.minZ },
+  ]
+  return positions.some(position => CORE_BLOCK_NAMES.has(bot.blockAt(position)?.name))
+}
+
+/** Send the fill as a chat command, the last resort when placement did not work. */
+const coreFillThroughChat = () => {
+  const box = state.core.withPos
+  if (!box) return false
+  if (Date.now() < state.core.chatFillCooldown) return false
+  if (!sendCommand(fillCommand(box, 'command_block'))) return false
+  state.core.chatFillCooldown = Date.now() + 2000
+  return true
 }
 
 /** `CommandCore.resetIfNeeded`: move once the core is outside the simulation distance. */
@@ -356,18 +444,23 @@ export const coreRefill = async () => {
   if (!hasInfiniteMaterials() || !canUseGameMasterBlocks()) return
   if (!bot?._client || !bot.entity) return
 
+  if (Date.now() < state.core.refillCooldown) return
+
   const command = fillCommand(state.core.withPos, 'command_block')
 
   if (state.core.refillTries > 5) {
     // Five failed placements: let the server run the fill instead.
-    sendCommand(command)
+    coreFillThroughChat()
     state.core.refillTries = 0
     return
   }
 
   if (state.core.placing) return
   state.core.refillTries++
-  await coreRunPlaceBlock(command, true, true)
+  const placed = await coreRunPlaceBlock(command, false, true)
+  // Do not hammer the server with placements while the spot is unusable;
+  // coreVerifyArea() sends the one /fill fallback.
+  if (!placed) state.core.refillCooldown = Date.now() + 1000
 }
 
 // ---------------------------------------------------------------------------
@@ -537,7 +630,8 @@ export const coreFindBlockLocation = () => {
         if (!block) continue
         if (CORE_BLOCK_NAMES.has(block.name)) continue
         if (block.name.includes('falling') || block.name === 'sand' || block.name === 'gravel') continue
-        if (!(block.boundingBox === 'empty' || block.diggable)) continue
+        // mineflayer places *against* a block, so the target must be replaceable (air).
+        if (block.boundingBox !== 'empty') continue
 
         const below = bot.blockAt({ x, y: y - 1, z })
         if (!below || below.boundingBox === 'empty') continue
@@ -629,6 +723,9 @@ export const coreRunPlaceBlock = async (command, fallbackToChat, replaceOldBlock
 
     // Give the just-placed block its command; the fill replaces it moments later.
     await new Promise(resolve => setTimeout(resolve, CORE_PLACE_SETTLE_MS))
+    if (!CORE_BLOCK_NAMES.has(bot_.blockAt(spot.position)?.name)) {
+      throw new Error('the server did not place the command block')
+    }
     coreWriteCommandBlock(spot.position, command, MODE_AUTO, FLAG_AUTOMATIC)
   } catch (error) {
     console.warn('[chipmunkmod] core placement failed, falling back to chat', error)
@@ -663,6 +760,7 @@ export const coreRunPlaceBlock = async (command, fallbackToChat, replaceOldBlock
 
 /** `CommandCore.cleanup`. */
 export const coreCleanup = () => {
+  coreGeneration++
   if (state.core.timer) clearInterval(state.core.timer)
   state.core.timer = null
   state.core.running = false
