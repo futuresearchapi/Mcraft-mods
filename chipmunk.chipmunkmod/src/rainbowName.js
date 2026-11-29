@@ -37,7 +37,7 @@ export const getPlayerUuid = () => {
 }
 
 /** `@p[nbt={UUID:[I;a,b,c,d]}]`, like `UUIDUtilities.selector`, so it also works from a command block. */
-const uuidSelector = (uuid) => {
+export const uuidSelector = (uuid) => {
   const hex = String(uuid).replace(/-/g, '')
   if (!/^[0-9a-fA-F]{32}$/.test(hex)) return '@s'
   const ints = []

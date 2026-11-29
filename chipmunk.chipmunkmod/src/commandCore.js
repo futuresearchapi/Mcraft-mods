@@ -229,7 +229,7 @@ const coreTimeUpdate = () => {
 export const coreCheck = () => {
   if (state.core.isSingleBlock) return
   const bot = getBot()
-  if (!bot || !state.core.withPos || !state.core.ready) return
+  if (!bot || typeof bot.blockAt !== 'function' || !state.core.withPos || !state.core.ready) return
 
   const player = bot.entity
   if (!player) return

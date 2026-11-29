@@ -16,6 +16,7 @@ import { registerRainbownameCommand } from './rainbowname.js'
 import { registerReloadConfigCommand } from './reloadconfig.js'
 import { registerSayCommand } from './say.js'
 import { registerSelfcareCommand } from './selfcare.js'
+import { registerSuggestionsCommand } from './suggestions.js'
 import { registerTestCommand } from './test.js'
 import { registerValidateCommand } from './validate.js'
 
@@ -37,6 +38,7 @@ export const registerCommands = () => {
   registerKickCommand()
   registerFilterCommand()
   registerValidateCommand()
+  registerSuggestionsCommand()
   registerTestCommand()
   registerReloadConfigCommand()
 }

@@ -51,6 +51,12 @@
                     "default": "",
                     "hint": "JSON text component. MESSAGE and USERNAME are placeholders. Empty = built-in ChipmunkMod format. Keep it small: a tellraw command may only be 256 characters, longer ones are split or need the core"
                 },
+                "chomensPrefix": {
+                    "label": "ChomeNS bot prefix",
+                    "type": "input",
+                    "default": "*",
+                    "hint": "Completes this bot's commands on Tab, e.g. typing *he completes *help. Set it to the prefix your ChomeNS bot uses"
+                },
                 "commandCore": {
                     "label": "Command core",
                     "type": "toggle",

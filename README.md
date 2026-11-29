@@ -209,6 +209,23 @@ you.
 Attestation takes priority over custom chat when both are on: a signature has to be attached to the
 real chat message, and a tellraw command carries none.
 
+## Bot command suggestions
+
+`.suggestions` follows `ChomeNSBotCommandSuggestions.java`: the bot puts its selector on the action
+bar (`{"translate":"","with":["chomens_bot_selector","<selector>"]}`), the mod asks it for its
+command list with `tellraw <selector> {"text":"chomens_bot_request_command_suggestion", …}` through the
+core, and parses the reply — first sibling is the request id, the rest are commands with their trust
+level, an alias boolean and the aliases.
+
+Typing `*` (the *ChomeNS bot prefix* setting) completes those command names, and typing `.<Tab>`
+completes this mod's client commands. `.suggestions status|request|list` shows the selector and the
+commands it found.
+
+One difference from the Fabric mod: MCraft has no Brigadier dispatcher for the chat box, so a mod
+cannot replace the pending suggestion future. MCraft asks `bot.tabComplete` for completions and
+renders them itself, so this port wraps that method — Bot commands complete on **Tab** (and whenever
+MCraft asks for completions), not live while typing a message that doesn't start with `/`.
+
 ## The player filter
 
 `.filter` keeps a per-server blocklist in `localStorage`: players, UUIDs, IPs, a regex over names,
@@ -238,7 +255,7 @@ oversized packets. **This is deliberate — see below.**
 | `KaboomCheck`                             | ✅ decides between always-on and redstone-pulse core packets               |
 | `CommandCore` (command-block execution)   | ✅ `.core`: 16×1×16 area, creative placement, refill, tracked commands     |
 | `.username` (change session username)     | ❌ requires a client reconnect, which an MCraft mod cannot trigger          |
-| `ChomeNSBotCommandSuggestions`            | ❌ MCraft owns the chat completion UI                                       |
+| `ChomeNSBotCommandSuggestions`            | ✅ `.suggestions`: bot selector handshake + Tab completion of bot/client commands |
 
 ## Commands from `futuresearchapi/My-new-repo`
 
@@ -296,7 +313,12 @@ npm install
 npm run build   # src/ -> mainUnstable.js
 npm test        # fake-bot smoke test
 npm run check   # fail if the committed bundle is stale
+npm run bump    # patch-bump every version in mcraft-repo.json
 ```
+
+On a push to `main` that touches `*/src/**`, `tools/**` or `package.json`, CI rebuilds the bundle,
+runs the smoke test, bumps the patch version in `mcraft-repo.json` and commits both with `[skip ci]`,
+so a source edit is all a release needs.
 
 `mainUnstable.js` must export a default function (called with the mod definition and its settings
 proxy) and `deactivate` (called when the mod is disabled or MCraft unloads it).

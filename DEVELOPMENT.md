@@ -25,8 +25,12 @@ npm run check   # fail if the committed mainUnstable.js is stale
 ## CI
 
 `.github/workflows/build.yml` builds and smoke-tests every pull request. On a push to `main` that
-touches `*/src/**` it rebuilds `mainUnstable.js` and commits it, so changing sources on github.com
-is enough.
+touches `*/src/**` (or `tools/**`, `package.json`) it rebuilds `mainUnstable.js`, bumps the patch
+version in `mcraft-repo.json` (`node tools/bump-version.mjs`) and commits both with `[skip ci]`, so
+changing sources on github.com is enough to publish a new version.
+
+Bump locally with `npm run bump`; the script only rewrites the `version` fields, so the manifest
+keeps its formatting.
 
 ## Adding a mod
 

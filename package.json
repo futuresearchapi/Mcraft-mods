@@ -7,6 +7,7 @@
     "build": "node tools/build.mjs",
     "watch": "node tools/build.mjs --watch",
     "check": "node tools/build.mjs --check",
+    "bump": "node tools/bump-version.mjs",
     "test": "node tools/smoke.mjs"
   },
   "devDependencies": {

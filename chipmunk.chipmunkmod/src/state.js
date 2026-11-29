@@ -61,6 +61,18 @@ export const createState = () => ({
   },
   /** @type {Set<string>} */
   filterKicked: new Set(),
+  /** ChomeNSBotCommandSuggestions state */
+  suggestions: {
+    /** @type {string | null} */
+    botSelector: null,
+    /** @type {Array<{ name: string, trustLevel: string, aliases: string[] }>} */
+    commands: [],
+    received: false,
+    /** @type {any} */
+    originalTabComplete: null,
+    /** @type {any} */
+    wrappedTabComplete: null,
+  },
   /** CommandCore state: see commandCore.js, this mirrors CommandCore.java's fields. */
   core: {
     enabled: true,

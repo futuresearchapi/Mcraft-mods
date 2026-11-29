@@ -10,6 +10,15 @@ import { getBot } from './output.js'
 import { stopRainbowName } from './rainbowName.js'
 import { selfCareCleanup, selfCareTick } from './selfCare.js'
 import { handleDeclareCommands } from './serverCommands.js'
+import {
+  handleActionBar,
+  handleSuggestionsMessage,
+  installTabComplete,
+  requestSuggestions,
+  resetSuggestions,
+  suggestionsRetryInterval,
+  uninstallTabComplete,
+} from './suggestions.js'
 import { getBoolSetting, getCommandPrefix, getStringSetting } from './settings.js'
 import { state } from './state.js'
 import { addTimer } from './timers.js'
@@ -110,6 +119,7 @@ export const detachFromBot = () => {
   state.clientListeners = []
 
   const bot = state.attachedBot
+  if (bot) uninstallTabComplete(bot)
   if (bot && state.originalChat && bot.chat === patchedChat) bot.chat = state.originalChat
   state.attachedBot = null
   state.originalChat = null
@@ -126,6 +136,8 @@ export const attachToBot = (bot) => {
   bot.chat = patchedChat
 
   addBotListener(bot, 'message', onChatMessage)
+  addBotListener(bot, 'message', handleSuggestionsMessage)
+  addBotListener(bot, 'actionBar', handleActionBar)
   addBotListener(bot, 'end', onBotEnd)
   // LocalPlayerMixin: every client tick, move the core if it fell out of range.
   addBotListener(bot, 'physicsTick', coreResetIfNeeded)
@@ -138,6 +150,8 @@ export const attachToBot = (bot) => {
 
   state.serverCommands = null
   state.filterKicked.clear()
+  resetSuggestions()
+  installTabComplete(bot)
   state.core.enabled = getBoolSetting('commandCore', true)
 
   // ClientPacketListenerMixin: initialise the core on join and start self care.
@@ -145,6 +159,10 @@ export const attachToBot = (bot) => {
   selfCareCleanup()
   addTimer(setInterval(selfCareTick, 1000))
   addTimer(setInterval(filterSweep, 2000))
+  // ChomeNSBotCommandSuggestions.forceRequest: retry until the bot answers.
+  addTimer(setInterval(() => {
+    if (!state.suggestions.received) requestSuggestions()
+  }, suggestionsRetryInterval()))
   selfCareTick()
   filterSweep()
 }
