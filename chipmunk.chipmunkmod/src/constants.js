@@ -48,10 +48,10 @@ export const DEFAULT_CUSTOM_CHAT_FORMAT = [
   },
   { text: '] ', color: 'gray' },
   { selector: '@s', color: 'red' },
-  { text: ' › ', color: 'dark_gray' },
+  { text: ' › ', color: 'gray' },
   {
     text: 'MESSAGE',
-    color: 'dark_gray',
+    color: 'gray',
     hoverEvent: { action: 'show_text', contents: { text: 'Click here to copy the message to your clipboard', color: 'green' } },
     clickEvent: { action: 'copy_to_clipboard', value: 'MESSAGE' },
   },
