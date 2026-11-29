@@ -86,9 +86,18 @@ const patchedChat = function (message, ...args) {
     return
   }
 
-  // Attestation has to carry the real chat message, so it wins over custom chat when enabled.
+  // Attestation rides on the server's plugin messaging (extras:message), so the chat line
+  // itself stays the message: commands stay readable by bots and custom chat keeps its
+  // format. The payload has to be on its way first, because the receiver matches it by the
+  // hash of the chat line.
   if (getBoolSetting('chatAttestation', false) && !message.startsWith('/')) {
+    const bot = this
     void sendAttestedChat(message)
+      .catch((error) => console.warn('[chipmunkmod] chat attestation failed', error))
+      .finally(() => {
+        if (shouldSendCustomChat(message)) sendCustomChat(message)
+        else state.originalChat?.apply(bot, [message, ...args])
+      })
     return
   }
 

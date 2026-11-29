@@ -64,18 +64,16 @@ Type `..anything` to send a message that literally starts with the prefix.
 Port of [chat-attestation](https://code.chipmunk.land/opt/chat-attestation): your chat carries an
 Ed25519 signature so other clients can tell you apart from someone impersonating your name.
 
-`.attest enable` signs every plain chat message and sends it as
-`$$<message>$$<payload>` (the content hash, then the signature, SHA3-224 key hash, a random nonce
-and a 10-second expiry in chat-attestation's 256-codepoint alphabet). Clients with chat-attestation
-verify it and show the message normally; clients without the mod see the wrapper. The signature
-cannot travel over chat-attestation's messaging channel from MCraft: upstream hands the logical
-channel name to messaging-lib, which wraps it in its own registered envelope, and a raw
-`chat-attestation/v1:stream` plugin message does not decode on a real server (`/` is not valid in
-a resource-location namespace), answering with
-`Internal Exception: ... Failed to decode packet 'serverbound/minecraft:custom_payload'` and
-dropping the connection. So the inline form, chat-attestation's own fallback, is the delivery. The
-crypto runs in the mod: Ed25519 (RFC 8032) and SHA3-224 are implemented in plain JS because
-WebCrypto has neither.
+`.attest enable` signs every chat message you send and delivers the signature the way chat-attestation
+does: over messaging-lib's plugin-message transport. MCraft has no messaging-lib, so the mod speaks
+its wire format itself. On Kaboom servers that transport is the
+[extras](https://github.com/kaboomserver/extras) plugin: one `extras:message` plugin message carries
+the logical channel name (`chat-attestation/v1:stream`, US-ASCII with the high bit set on its last
+byte) followed by the content hash and the payload (signature, SHA3-224 key hash, random nonce, a
+10-second expiry). The server forwards it to the players that registered that channel, so the sender
+never registers anything, and the chat line stays exactly what you typed: bots still read `>commands`,
+and other players see plain text instead of a `$$…$$` wrapper. The crypto runs in the mod: Ed25519
+(RFC 8032) and SHA3-224 are implemented in plain JS because WebCrypto has neither.
 
 * `.attest status` prints your public key (base64). Publish it in a key manifest
   (`key_to_claims` → your username) so other chat-attestation clients mark you as verified.
@@ -84,17 +82,21 @@ WebCrypto has neither.
 * `.attest reset` throws the stored key away and generates a new one. The key lives in
   `localStorage` under `chipmunkmod:attestation-seed`.
 
+Custom chat works with attestation: the tellraw carries the same text that was signed, so the
+receiver's content hash still matches and the message keeps its format.
+
 Limits, because MCraft is not a Fabric client:
 
-* The inline form is capped at Minecraft's 256-character chat limit, so about 161 characters of
-  message can be signed. Longer messages go out unattested (with a warning).
-* Compression (zstd) is not implemented, so the compressed form is never produced.
+* The server has to run the extras plugin (the transport messaging-lib uses on Kaboom servers). On a
+  server without it the message still goes out, just unattested, and the mod says so once.
+* Messages without compression are always sent: chat-attestation only compresses past its inline
+  budget, which does not apply here. Compression (zstd) is not implemented.
 * There is no verification of *incoming* attested messages: MCraft's chat has no hook to re-render a
   line, so this cannot add the "verified by …" tag or check manifests. The mod does strip the
-  `$$…$$<payload>` wrapper from incoming lines when it can (best effort) so attested players do not
-  show up as gibberish; that includes the `unsigned` copy MCraft actually renders.
-* Messages sent through custom chat (tellraw), `.say` and the bot validation commands are not
-  attested — chat-attestation only signs the chat packet, and so does this.
+  `$$…$$<payload>` wrapper from incoming lines when it can (best effort), for other clients that
+  still use chat-attestation's inline fallback; that includes the `unsigned` copy MCraft renders.
+* `.say` and the bot validation commands are not attested — chat-attestation only signs chat you send
+  normally, and so does this.
 
 ## Music
 

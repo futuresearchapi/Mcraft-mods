@@ -16,7 +16,7 @@ export const registerAttestCommand = () => {
         const attestation = await getAttestation()
         printChat(`Chat attestation is ${enabled ? 'on' : 'off'}`)
         printChat({
-          text: 'Delivery: inline $$message$$payload (clients without the mod see the wrapper)',
+          text: 'Delivery: extras:message over chat-attestation/v1:stream (chat text stays as typed)',
           color: 'gray',
         })
         printChat({ text: `Public key: ${bytesToBase64(attestation.publicKey)}`, color: 'gray' })

@@ -2,7 +2,8 @@
 import { encoder } from './botValidation.js'
 import { ed25519PublicKey, ed25519Sign } from './crypto/ed25519.js'
 import { sha3_224 } from './crypto/sha3.js'
-import { getBot, printError, sendPlainChat } from './output.js'
+import { ATTESTATION_CHANNEL, sendMessagingPayload } from './messaging.js'
+import { printError } from './output.js'
 import { state } from './state.js'
 import { base64ToBytes, bigIntToBytesBE, bytesToBase64, concatBytes, storageGet, storageSet } from './storage.js'
 
@@ -12,26 +13,6 @@ import { base64ToBytes, bigIntToBytesBE, bytesToBase64, concatBytes, storageGet,
 
 export const ATTESTATION_SEED_KEY = 'chipmunkmod:attestation-seed'
 const ATTESTATION_PERIOD_MS = 10_000
-const ATTESTATION_MESSAGE_LIMIT = 256
-
-// chat-attestation's ChatEncoding: 256 printable codepoints, no `&` and no `§`.
-const CHAT_ENCODING = (() => {
-  const table = []
-  for (let codepoint = 0x21; codepoint < 0x7e && table.length < 256; codepoint++) {
-    if (codepoint !== 0x26 && codepoint !== 0xa7) table.push(codepoint)
-  }
-  for (let codepoint = 0xa1; table.length < 256; codepoint++) {
-    if (codepoint !== 0xa7) table.push(codepoint)
-  }
-  return table
-})()
-
-/** @param {Uint8Array} bytes */
-const encodeChatPayload = (bytes) => {
-  let result = ''
-  for (const byte of bytes) result += String.fromCodePoint(CHAT_ENCODING[byte])
-  return result
-}
 
 export const getAttestation = async () => {
   if (state.attestation.ready) return state.attestation
@@ -59,7 +40,9 @@ export const getAttestation = async () => {
 
 /**
  * Build chat-attestation's payload: the signature covers nonce + exp + message, and the
- * payload carries the signature, the key hash, the nonce and the expiry.
+ * payload carries the signature, the key hash, the nonce and the expiry. Byte 0 is the
+ * compression header; 0 means the message is not compressed, so it is not repeated in the
+ * payload and the receiver takes it from the chat line it is verifying.
  * @param {string} content
  */
 const buildAttestationPayload = async (content) => {
@@ -86,34 +69,40 @@ const warnAttestationOnce = (message) => {
 }
 
 /**
- * chat-attestation normally hands its payload to messaging-lib, which wraps the logical channel
- * name (`chat-attestation/v1:stream`) in its own registered envelope. MCraft has no messaging-lib,
- * and a raw `custom_payload` on that name is not usable: `/` is not valid in a resource-location
- * namespace, so a real server answers with
- * `Internal Exception: ... Failed to decode packet 'serverbound/minecraft:custom_payload'`
- * and drops the connection (verified on kbpw.de). The signature therefore always travels inline,
- * which is chat-attestation's own `$$message$$payload` fallback format.
- * @param {string} message
+ * chat-attestation hands its payload to messaging-lib, which sends it over the server's
+ * plugin-message transport (`extras:message` on Kaboom servers). The chat line stays the
+ * message itself, and the receiver looks the payload up by the SHA3-224 hash of that line,
+ * so the text has to be sent exactly as it was signed.
+ *
+ * @param {string} message the text that will be shown in chat (custom chat included)
+ * @returns {Promise<boolean>} whether the payload went out
  */
 export const sendAttestedChat = async (message) => {
-  let inline
+  if (!sendMessagingAvailable()) {
+    warnAttestationOnce('Chat attestation needs the server to run the extras messaging plugin; sending it unattested.')
+    return false
+  }
+
+  let attesting
   try {
-    const { payload } = await buildAttestationPayload(message)
-    inline = `$$${message}$$${encodeChatPayload(payload)}`
+    attesting = await buildAttestationPayload(message)
   } catch (error) {
     warnAttestationOnce(`Chat attestation failed: ${error?.message ?? error}`)
-    sendPlainChat(message)
-    return
+    return false
   }
 
-  if (inline.length > ATTESTATION_MESSAGE_LIMIT) {
-    warnAttestationOnce('This message is too long to attest, sending it unattested.')
-    sendPlainChat(message)
-    return
+  if (!sendMessagingPayload(ATTESTATION_CHANNEL, concatBytes(attesting.contentHash, attesting.payload))) {
+    warnAttestationOnce('Chat attestation could not be sent; sending the message unattested.')
+    return false
   }
 
-  const bot = getBot()
-  if (bot) state.originalChat.call(bot, inline)
+  return true
+}
+
+/** `sendMessagingPayload` needs a bot; this only avoids a pointless signing pass. */
+const sendMessagingAvailable = () => {
+  const bot = globalThis.bot
+  return Boolean(bot && typeof bot._client?.write === 'function')
 }
 
 /** Remove the `$$message$$payload` wrapper from a received chat line, best effort. */

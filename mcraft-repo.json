@@ -25,7 +25,7 @@
                     "label": "Chat attestation",
                     "type": "toggle",
                     "default": false,
-                    "hint": "Sign your chat with chat-attestation as $$message$$payload. Clients with chat-attestation verify it and show the message normally; clients without the mod see the wrapper. Toggle in game with .attest enable"
+                    "hint": "Sign your chat with chat-attestation over the server's extras messaging plugin, like messaging-lib does. The chat text stays as typed, so commands keep working for bots, and clients with chat-attestation verify the signature. Toggle in game with .attest enable"
                 },
                 "filterAutoKick": {
                     "label": "Filter: kick on sight",
