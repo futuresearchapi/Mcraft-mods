@@ -1,6 +1,7 @@
 //@ts-check
 import { canUseGameMasterBlocks, getBot, hasInfiniteMaterials, printChat, printError, sendCommand } from './output.js'
 import { state } from './state.js'
+import { vec } from './vec.js'
 
 // ---------------------------------------------------------------------------
 // command core
@@ -72,7 +73,11 @@ const moveBox = (box, x, y, z) => ({
 const fillCommand = (box, blockName) =>
   `fill ${box.minX} ${box.minY} ${box.minZ} ${box.maxX} ${box.maxY} ${box.maxZ} ${blockName}`
 
-const floorPos = (x, y, z) => ({ x: Math.floor(x), y: Math.floor(y), z: Math.floor(z) })
+/**
+ * Whole-block coordinates. Returns a vec3: mineflayer hands positions to
+ * prismarine-world, which calls `pos.floored()`, so a plain object throws there.
+ */
+const floorPos = (x, y, z) => vec(Math.floor(x), Math.floor(y), Math.floor(z))
 
 // ---------------------------------------------------------------------------
 // permissions and server type
@@ -274,7 +279,7 @@ export const coreCheck = () => {
     for (let x = box.minX; x <= box.maxX; x++) {
       for (let y = box.minY; y <= box.maxY; y++) {
         for (let z = box.minZ; z <= box.maxZ; z++) {
-          const block = bot.blockAt({ x, y, z })
+          const block = bot.blockAt(vec(x, y, z))
           if (block && CORE_BLOCK_NAMES.has(block.name)) continue
           state.core.shouldRefill = true
           return
@@ -389,9 +394,9 @@ export const coreAreaHasBlocks = () => {
   const box = state.core.withPos
   if (!bot || typeof bot.blockAt !== 'function' || !box) return false
   const positions = [
-    { x: box.minX, y: box.minY, z: box.minZ },
-    { x: box.maxX, y: box.maxY, z: box.maxZ },
-    { x: box.minX + Math.floor((box.maxX - box.minX) / 2), y: box.minY, z: box.minZ },
+    vec(box.minX, box.minY, box.minZ),
+    vec(box.maxX, box.maxY, box.maxZ),
+    vec(box.minX + Math.floor((box.maxX - box.minX) / 2), box.minY, box.minZ),
   ]
   return positions.some(position => CORE_BLOCK_NAMES.has(bot.blockAt(position)?.name))
 }
@@ -617,7 +622,7 @@ export const coreFindBlockLocation = () => {
   for (let x = feet.x - 2; x <= feet.x + 2; x++) {
     for (let y = feet.y - 2; y <= feet.y + 2; y++) {
       for (let z = feet.z - 2; z <= feet.z + 2; z++) {
-        const position = { x, y, z }
+        const position = vec(x, y, z)
         if (insidePlayer(position)) continue
 
         // Within block interaction range (~4.5 blocks from the eyes).
@@ -633,10 +638,10 @@ export const coreFindBlockLocation = () => {
         // mineflayer places *against* a block, so the target must be replaceable (air).
         if (block.boundingBox !== 'empty') continue
 
-        const below = bot.blockAt({ x, y: y - 1, z })
+        const below = bot.blockAt(vec(x, y - 1, z))
         if (!below || below.boundingBox === 'empty') continue
 
-        return { position, reference: { x, y: y - 1, z } }
+        return { position, reference: vec(x, y - 1, z) }
       }
     }
   }
@@ -714,7 +719,7 @@ export const coreRunPlaceBlock = async (command, fallbackToChat, replaceOldBlock
     if (oldSelectedSlot !== hotbarSlot) await bot_.setQuickBarSlot?.(hotbarSlot)
 
     const reference = bot_.blockAt(spot.reference)
-    const face = { x: 0, y: 1, z: 0 }
+    const face = vec(0, 1, 0)
     if (reference && typeof bot_.placeBlock === 'function') {
       await bot_.placeBlock(reference, face)
     } else {
