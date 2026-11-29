@@ -40,7 +40,7 @@ var DEFAULT_CUSTOM_CHAT_FORMAT = [
   },
   { text: "] ", color: "dark_gray" },
   { selector: "@s", color: "red" },
-  { text: " \u203A ", color: "dark_gray" },
+  { text: " \u203A\u203A\u203A ", color: "dark_gray" },
   {
     text: "MESSAGE",
     color: "gray",
