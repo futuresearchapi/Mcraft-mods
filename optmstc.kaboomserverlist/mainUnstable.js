@@ -32,7 +32,7 @@ var printError = (message) => printChat({ text: message, color: "red" });
 var DEFAULT_COMMAND_PREFIX = ".";
 var DEFAULT_API = "https://api.optmstc.dev/server-list/v1/servers";
 var CACHE_KEY = "kaboomserverlist:cache";
-var CACHE_VERSION = 2;
+var CACHE_VERSION = 3;
 var OWNERS_KEY = "kaboomserverlist:owners";
 var OWNER_TTL_MS = 6 * 60 * 60 * 1e3;
 var MAX_OWNER_LOOKUPS = 8;
@@ -92,7 +92,6 @@ var getNumberSetting = (key, fallback, min, max) => {
 var getCommandPrefix = () => getStringSetting("commandPrefix", DEFAULT_COMMAND_PREFIX);
 
 // optmstc.kaboomserverlist/src/serverList.js
-var DEFAULT_PORT = 25565;
 var apiUrl = () => getStringSetting("serverListApi", DEFAULT_API);
 var refreshIntervalMs = () => getNumberSetting("serverListRefreshMs", 6e4, 15e3, 36e5);
 var resolveOwnerNames = () => getBoolSetting("resolveOwnerNames", true);
@@ -102,11 +101,10 @@ var normalizeEntry = (raw) => {
   if (!address || !metadata || metadata.down) return null;
   const data = metadata.ping?.data;
   if (!data) return null;
-  const port = Number(raw?.port ?? 0);
-  const host = port > 0 && port !== DEFAULT_PORT ? `${address}:${port}` : address;
   return {
     name: String(metadata.name ?? address),
-    address: host,
+    // `raw.address` only; see the note on the port above.
+    address: String(address),
     online: Number(data.players?.online ?? 0),
     owner: metadata.owner ?? null,
     version: data.version?.name ?? null,

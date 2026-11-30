@@ -203,8 +203,9 @@ Limits: owner names come from Mojang's session server, which sends no `Access-Co
 so in most browsers an owner stays `???` (the list itself allows CORS and is unaffected; the setting
 *Resolve owner names* turns the attempts off). The Fabric mod's `AddressCheck` bypass is not ported
 because the browser client reaches servers through its proxy, which has no such check. The address a
-server is joined on carries a non-default port when the API gives one; the Fabric mod builds it from
-`raw.address` only.
+server is joined on is `raw.address` as-is, like the Fabric mod: the API's `port` is the forwarding
+port it pings, not something you append (a link to `norat.pw:10169` goes nowhere; `norat.pw` is the
+server).
 
 ## Chat attestation
 

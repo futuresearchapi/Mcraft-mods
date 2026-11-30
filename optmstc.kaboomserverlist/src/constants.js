@@ -5,9 +5,12 @@ export const DEFAULT_COMMAND_PREFIX = '.'
 /** KaboomServerList's `SERVER_LIST_API` default. */
 export const DEFAULT_API = 'https://api.optmstc.dev/server-list/v1/servers'
 
-/** The Java mod caches to `cache/kaboom-server-list-mod/cache.json`; a browser has localStorage. */
+/**
+ * The Java mod caches to `cache/kaboom-server-list-mod/cache.json`; a browser has localStorage.
+ * Version 3 drops caches whose addresses carried a port (`norat.pw:10169`).
+ */
 export const CACHE_KEY = 'kaboomserverlist:cache'
-export const CACHE_VERSION = 2
+export const CACHE_VERSION = 3
 
 /** Yggdrasil profile names do not change; the Java mod caches them for the process. */
 export const OWNERS_KEY = 'kaboomserverlist:owners'

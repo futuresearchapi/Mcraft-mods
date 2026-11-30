@@ -21,12 +21,11 @@ import { state } from './state.js'
 // from the session server, which a browser may refuse (CORS), in which case the
 // owner is left unresolved instead of failing the refresh.
 //
-// Additions for the browser: the address carries a non-default port (the Java
-// mod builds the join address from `raw.address` only), and the fetch timeout.
+// The join address is `raw.address` as-is, exactly like the Java mod: Kaboom's
+// `port` field is the forwarding port the API pings, not part of the address you
+// type, so appending it builds a link to nowhere (`norat.pw:10169` instead of
+// `norat.pw`).
 // ---------------------------------------------------------------------------
-
-/** mcdata's default port, the one the address omits. */
-const DEFAULT_PORT = 25565
 
 export const apiUrl = () => getStringSetting('serverListApi', DEFAULT_API)
 
@@ -43,12 +42,10 @@ export const normalizeEntry = (raw) => {
   const data = metadata.ping?.data
   if (!data) return null
 
-  const port = Number(raw?.port ?? 0)
-  const host = port > 0 && port !== DEFAULT_PORT ? `${address}:${port}` : address
-
   return {
     name: String(metadata.name ?? address),
-    address: host,
+    // `raw.address` only; see the note on the port above.
+    address: String(address),
     online: Number(data.players?.online ?? 0),
     owner: metadata.owner ?? null,
     version: data.version?.name ?? null,
