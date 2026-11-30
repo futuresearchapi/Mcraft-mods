@@ -145,6 +145,106 @@
                     "hint": "Required only for \".validate kittycorp\""
                 }
             }
+        },
+        {
+            "name": "parker2991.skibot",
+            "version": "0.1.0",
+            "scriptMainUnstable": true,
+            "description": "SkiBot for MCraft: self care, command core, command loops, bot validation and bot command suggestions",
+            "author": "futuresearchapi",
+            "settings": {
+                "commandPrefix": {
+                    "label": "Client command prefix",
+                    "type": "input",
+                    "default": "c.",
+                    "hint": "SkiBot's console prefix. Type this in chat to run client commands, e.g. \"c.help\""
+                },
+                "commandInterval": {
+                    "label": "Command interval (ms)",
+                    "type": "input",
+                    "default": "100",
+                    "hint": "Minimum delay between commands this mod sends"
+                },
+                "commandCoreEnabled": {
+                    "label": "Command core",
+                    "type": "toggle",
+                    "default": true,
+                    "hint": "Run long commands through a 16x1x16 command block area on your chunk (creative + op), like SkiBot's CommandCoreModule"
+                },
+                "selfCareOp": {
+                    "label": "Self care: op",
+                    "type": "toggle",
+                    "default": true
+                },
+                "selfCareGameMode": {
+                    "label": "Self care: gamemode",
+                    "type": "toggle",
+                    "default": true
+                },
+                "selfCareCspy": {
+                    "label": "Self care: CommandSpy",
+                    "type": "toggle",
+                    "default": true
+                },
+                "selfCareMute": {
+                    "label": "Self care: unmute",
+                    "type": "toggle",
+                    "default": true
+                },
+                "selfCareGod": {
+                    "label": "Self care: god mode",
+                    "type": "toggle",
+                    "default": true
+                },
+                "selfCareNickname": {
+                    "label": "Self care: nickname",
+                    "type": "toggle",
+                    "default": true,
+                    "hint": "Resets an essentials nickname back to your username"
+                },
+                "selfCarePrefix": {
+                    "label": "Self care: prefix",
+                    "type": "toggle",
+                    "default": true,
+                    "hint": "Removes the team prefix when the tab list shows a rank prefix"
+                },
+                "selfCareUsername": {
+                    "label": "Self care: username",
+                    "type": "toggle",
+                    "default": true,
+                    "hint": "MCraft cannot change the session username, so this only re-applies it if the server renamed you"
+                },
+                "chomensValidationKey": {
+                    "label": "chomens validation key",
+                    "type": "input",
+                    "inputType": "password",
+                    "default": "",
+                    "hint": "Required only for \"c.validate chomens\""
+                },
+                "nitoribotValidationKey": {
+                    "label": "nitoribot validation key",
+                    "type": "input",
+                    "inputType": "password",
+                    "default": "",
+                    "hint": "Required only for \"c.validate nitoribot\""
+                },
+                "chomensValidationPrefix": {
+                    "label": "chomens command prefix",
+                    "type": "input",
+                    "default": "*"
+                },
+                "nitoribotValidationPrefix": {
+                    "label": "nitoribot command prefix",
+                    "type": "input",
+                    "default": "~"
+                },
+                "botCommandPrefix": {
+                    "label": "ChomeNS bot prefix",
+                    "type": "input",
+                    "default": "*",
+                    "hint": "Completes the bot's commands on Tab, e.g. typing *he completes *help"
+                }
+            }
         }
     ]
 }

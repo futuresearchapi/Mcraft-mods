@@ -1,9 +1,13 @@
 # ChipmunkMod for MCraft
 
-MCraft mod repository that ports [ChipmunkMod](https://code.chipmunk.land/ChomeNS/chipmunkmod)
-(the Fabric client mod used on chipmunk.land / Kaboom servers) to
+MCraft mod repository that ports two Java Minecraft clients to
 [MCraft](https://github.com/zardoy/minecraft-web-client), the Minecraft client that runs in the
-browser.
+browser:
+
+* [ChipmunkMod](https://code.chipmunk.land/ChomeNS/chipmunkmod) — the Fabric client mod used on
+  chipmunk.land / Kaboom servers;
+* [SkiBot](https://code.chipmunk.land/Parker2991/SkiBot) — Parker2991's Java client bot for
+  kaboom.pw.
 
 Layout follows the [mcraft-client-mods](https://github.com/zardoy/mcraft-client-mods) template:
 one folder per package, `mainUnstable.js` inside it, and an `mcraft-repo.json` manifest.
@@ -12,15 +16,17 @@ one folder per package, `mainUnstable.js` inside it, and an `mcraft-repo.json` m
 mcraft-repo.json
 chipmunk.chipmunkmod/
   mainUnstable.js
+parker2991.skibot/
+  mainUnstable.js
 ```
 
 ## Install
 
 1. Open MCraft, go to the **Mods** page.
 2. **Add repository** and enter `futuresearchapi/Mcraft-mods`.
-3. Install and enable **ChipmunkMod**.
+3. Install and enable **ChipmunkMod**, **SkiBot**, or both.
 
-The mod activates on every server you join. Its settings (prefix, chat format, self care toggles,
+Both mods activate on every server you join. Their settings (prefix, chat format, self care toggles,
 attestation, bot keys) appear in the mod's settings panel and are stored with the other MCraft
 options.
 
@@ -71,6 +77,62 @@ command notes when an online-mode UUID differs from it. The MD5 that offline UUI
 `src/crypto/md5.js`, because WebCrypto has none.
 
 Type `..anything` to send a message that literally starts with the prefix.
+
+## SkiBot
+
+The `parker2991.skibot` package is a port of [SkiBot](https://code.chipmunk.land/Parker2991/SkiBot).
+Its console commands become chat commands behind SkiBot's own `c.` prefix (configurable), and its
+settings panel replaces `config.yml`.
+
+| Command | Description |
+| --- | --- |
+| `c.help [command]` | List the SkiBot commands |
+| `c.prefix <newPrefix>` | Change the command prefix |
+| `c.echo <message>` | Send a message, or a command when it starts with `/` |
+| `c.cloop add <interval ms> <command>` / `remove <id>` / `clear` / `list` | Loop a command through the core |
+| `c.core <command>` | Run a command through the command core (`c.core` alone prints its state) |
+| `c.rc` | Refill the core area on your chunk |
+| `c.reconnect` | Disconnect; MCraft reconnects with its own setting |
+| `c.selfcare <module> [true\|false]` | Toggle a self care module (`c.selfcare <module>` toggles it) |
+| `c.validate chomens\|nitoribot <command>` | Send a hash-signed bot command |
+| `c.suggestions [status\|request]` | The ChomeNS bot's command list |
+
+**Self care** is `SelfcareModule`: once a second it re-applies the first thing the server forgot, in
+SkiBot's order — op, gamemode, mute, CommandSpy, username, prefix, nickname, god — using the same
+commands (`op @s[type=player]`, `essentials:unmute <uuid>`, `commandspy <uuid> on`, `prefix off`,
+`essentials:nick <uuid> off`, `essentials:god <name> on`). It learns the state from the server's
+lines (`You have been muted`, `God mode enabled.`, `Successfully enabled CommandSpy`, the op
+notices) and, for the display name, from the tab list, like `DisplayNameSelfcare`. One difference:
+SkiBot runs its chain every second, which asks a server that ignores one of these every second, so
+the port keeps a 10-second cooldown per action to avoid a command flood. `selfCareUsername` can only
+re-apply a name the server itself changed, because MCraft cannot change the session username.
+
+**The command core** is `CommandCoreModule`: a 16×1×16 area of `repeating_command_block` on your
+chunk, filled with `/fill` (SkiBot's `chatRefill`, because its `itemRefill` writes a creative slot
+and a use-item packet that mineflayer does differently), and commands are written into its blocks
+over `update_command_block` — never as chat, so `c.core` and `c.cloop` can carry commands far past
+256 characters. SkiBot leaves the command in the block and relies on a Kaboom-like server running an
+updated block once; this port clears it a tick later on other servers, so a repeating block cannot
+turn into a chat flood. On a server without `/fill` (no creative, no op) the core falls back to
+sending the command as chat.
+
+**Validation** is `ValidationModule`: `c.validate chomens <command>` sends
+`*<command> <hash> <arguments>` with the first 16 hex characters of
+`sha256(uuid + command + floor(now/5000) + key)`, and `c.validate nitoribot <command>` sends
+`~<command> <hash> <arguments>` with `sha256(floor(now/2000) + key)`. Set the keys in the mod
+settings; the prefixes are settings too.
+
+**Bot command suggestions** is `ChomeNSBotCommandSuggestionsModule`: the bot advertises its selector
+on the action bar, the mod asks for its command list with a tellraw through the core, and typing `*`
+completes those command names on Tab. MCraft's chat box has no Brigadier dispatcher to replace, so
+the port wraps `bot.tabComplete` — completions happen on Tab, not live while typing.
+
+The mod also hides the lines SkiBot's `ChatModule` swallows: the command block's `Command set: …`
+confirmation, the not-allowed and undelivered replies, and the bot's suggestion reply.
+
+Not ported: the proxy list and the polling console (MCraft owns the connection and ships a settings
+panel), `itemRefill`, and chat attestation — the ChipmunkMod package here already implements
+attestation, and two copies would sign and strip the same messages twice.
 
 ## Chat attestation
 
@@ -335,9 +397,9 @@ Attestation stores its state in `localStorage`; nothing leaves the browser.
 
 ## Development
 
-MCraft loads one file, so the mod is written as many files under `chipmunk.chipmunkmod/src/` and
-bundled with esbuild into `chipmunk.chipmunkmod/mainUnstable.js` (see `DEVELOPMENT.md`). Never edit
-the bundle by hand; CI rebuilds and commits it when `src/` changes on `main`.
+MCraft loads one file, so each mod is written as many files under `<mod>/src/` and bundled with
+esbuild into `<mod>/mainUnstable.js` (see `DEVELOPMENT.md`). Never edit a bundle by hand; CI rebuilds
+and commits it when `src/` changes on `main`.
 
 ```bash
 npm install
