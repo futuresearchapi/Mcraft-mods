@@ -7,7 +7,9 @@ browser:
 * [ChipmunkMod](https://code.chipmunk.land/ChomeNS/chipmunkmod) — the Fabric client mod used on
   chipmunk.land / Kaboom servers;
 * [SkiBot](https://code.chipmunk.land/Parker2991/SkiBot) — Parker2991's Java client bot for
-  kaboom.pw, ported as **SkidBot**.
+  kaboom.pw, ported as **SkidBot**;
+* [Kaboom Server List](https://code.chipmunk.land/opt/kaboom-server-list-mod) — OptimisticDev's
+  Fabric mod that puts Kaboom's public server list in the multiplayer screen.
 
 Layout follows the [mcraft-client-mods](https://github.com/zardoy/mcraft-client-mods) template:
 one folder per package, `mainUnstable.js` inside it, and an `mcraft-repo.json` manifest.
@@ -18,13 +20,15 @@ chipmunk.chipmunkmod/
   mainUnstable.js
 parker2991.skidbot/
   mainUnstable.js
+optmstc.kaboomserverlist/
+  mainUnstable.js
 ```
 
 ## Install
 
 1. Open MCraft, go to the **Mods** page.
 2. **Add repository** and enter `futuresearchapi/Mcraft-mods`.
-3. Install and enable **ChipmunkMod**, **SkidBot**, or both.
+3. Install and enable **ChipmunkMod**, **SkidBot** and **Kaboom Server List**, or any combination.
 
 Both mods activate on every server you join. Their settings (prefix, chat format, self care toggles,
 attestation, bot keys) appear in the mod's settings panel and are stored with the other MCraft
@@ -166,6 +170,41 @@ are simply unsigned.
 
 Not ported: the proxy list and the polling console (MCraft owns the connection and ships a settings
 panel) and `itemRefill`.
+
+## Kaboom Server List
+
+The `optmstc.kaboomserverlist` package ports
+[kaboom-server-list-mod](https://code.chipmunk.land/opt/kaboom-server-list-mod) (author
+OptimisticDev, UNLICENSE). It fetches Kaboom's public list from
+`https://api.optmstc.dev/server-list/v1/servers` every minute, drops servers that are down or
+answered no ping, sorts the rest by online players (the mod's `sortedAndFilteredEntries`), resolves
+owner UUIDs to names, and caches the answer in `localStorage` so the list is there before the first
+request finishes (the Fabric mod caches to `cache/kaboom-server-list-mod/cache.json`).
+
+MCraft's multiplayer screen is its own React UI with no hook for a mod, so instead of inserting a
+`---Kaboom Server List---` header and its rows, the port gives you the list two ways:
+
+| Command | Description |
+| --- | --- |
+| `.ksl` / `.ksl status` | How many servers are up, when the list was fetched, the API in use |
+| `.ksl list [count]` | The list, most players first (10 by default) |
+| `.ksl search <text>` | Match a name, address or owner |
+| `.ksl join <number\|address\|name>` | Join that server |
+| `.ksl refresh` | Fetch the list now |
+| `.ksl api <url>` | Point the mod at another list |
+| `.ksl ui` | The list as a panel over the client: refresh, and one click to join |
+
+Joining is the one part a browser client has to do differently: MCraft connects from its own page, so
+`.ksl join` navigates the client to the same URL with `ip` set for that server and `autoConnect=1`.
+When MCraft's `allowAutoConnect` is off it opens the prefilled connect screen instead of connecting
+straight away.
+
+Limits: owner names come from Mojang's session server, which sends no `Access-Control-Allow-Origin`,
+so in most browsers an owner stays `???` (the list itself allows CORS and is unaffected; the setting
+*Resolve owner names* turns the attempts off). The Fabric mod's `AddressCheck` bypass is not ported
+because the browser client reaches servers through its proxy, which has no such check. The address a
+server is joined on carries a non-default port when the API gives one; the Fabric mod builds it from
+`raw.address` only.
 
 ## Chat attestation
 

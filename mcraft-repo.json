@@ -275,6 +275,39 @@
                     "hint": "Completes the bot's commands on Tab, e.g. typing *he completes *help"
                 }
             }
+        },
+        {
+            "name": "optmstc.kaboomserverlist",
+            "version": "0.1.0",
+            "scriptMainUnstable": true,
+            "description": "Kaboom Server List for MCraft: Kaboom's public server list in game, most players first, with one-click join",
+            "author": "futuresearchapi",
+            "settings": {
+                "commandPrefix": {
+                    "label": "Client command prefix",
+                    "type": "input",
+                    "default": ".",
+                    "hint": "Type this in chat to run client commands, e.g. \".ksl list\""
+                },
+                "serverListApi": {
+                    "label": "Server list API",
+                    "type": "input",
+                    "default": "https://api.optmstc.dev/server-list/v1/servers",
+                    "hint": "The JSON list KaboomServerList fetches every minute"
+                },
+                "serverListRefreshMs": {
+                    "label": "Refresh interval (ms)",
+                    "type": "input",
+                    "default": "60000",
+                    "hint": "How often the list is fetched, like the mod's one-minute timer"
+                },
+                "resolveOwnerNames": {
+                    "label": "Resolve owner names",
+                    "type": "toggle",
+                    "default": true,
+                    "hint": "Ask Mojang's session server for the name behind a server owner's UUID. Browsers usually block that response, so owners then show as ???"
+                }
+            }
         }
     ]
 }
