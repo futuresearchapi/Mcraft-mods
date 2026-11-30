@@ -4,7 +4,6 @@ import { installMessageFilter, uninstallMessageFilter } from './chatFilter.js'
 import { coreInit, coreResetIfNeeded, coreStop } from './commandCore.js'
 import { runClientCommand } from './commands/registry.js'
 import { sendCustomChat, shouldSendCustomChat } from './customChat.js'
-import { filterSweep } from './filter.js'
 import { clearLoops } from './loops.js'
 import { stopMusic } from './music.js'
 import { getBot } from './output.js'
@@ -164,7 +163,6 @@ export const attachToBot = (bot) => {
   }
 
   state.serverCommands = null
-  state.filterKicked.clear()
   resetSuggestions()
   installTabComplete(bot)
   state.core.enabled = getBoolSetting('commandCore', true)
@@ -173,11 +171,9 @@ export const attachToBot = (bot) => {
   coreInit()
   selfCareCleanup()
   addTimer(setInterval(selfCareTick, 1000))
-  addTimer(setInterval(filterSweep, 2000))
   // ChomeNSBotCommandSuggestions.forceRequest: retry until the bot answers.
   addTimer(setInterval(() => {
     if (!state.suggestions.received) requestSuggestions()
   }, suggestionsRetryInterval()))
   selfCareTick()
-  filterSweep()
 }

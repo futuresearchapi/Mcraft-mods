@@ -27,12 +27,6 @@
                     "default": false,
                     "hint": "Sign your chat with chat-attestation over the server's extras messaging plugin, like messaging-lib does. The chat text stays as typed, so commands keep working for bots, and clients with chat-attestation verify the signature. Toggle in game with .attest enable"
                 },
-                "filterAutoKick": {
-                    "label": "Filter: kick on sight",
-                    "type": "toggle",
-                    "default": false,
-                    "hint": "When a filtered player joins, send the server's own /kick for them (needs permission). Off by default"
-                },
                 "customChatEnabled": {
                     "label": "Custom chat",
                     "type": "toggle",

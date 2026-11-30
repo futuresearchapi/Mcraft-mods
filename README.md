@@ -46,8 +46,9 @@ All commands run locally in the browser; only the ones that need the server send
 | `.attest [status\|enable\|disable\|key <base64>\|reset]` | Chat attestation (see below) |
 | `.eval <javascript>` | Evaluate JavaScript with `bot` in scope |
 | `.item <item> [count]` | Replace your held item |
-| `.filter ...` | Manage the player filter (see below) |
-| `.kick <player\|selector> [reason]` | Kick with the server's own `/kick` |
+| `.sit [player\|stop]` | Sit on an invisible interaction entity (needs op) |
+| `.rtp` | Teleport yourself to a random spot far away (needs op) |
+| `.uuid [name]` | Known and offline-mode UUIDs for a player |
 | `.music play <url>` / `.music stop` / `.music status` | Play an NBS song |
 | `.core run <command>` | Run a command through the command-block core |
 | `.core runTracked <command>` | Run it with track-output and print the block's `LastOutput` |
@@ -56,6 +57,18 @@ All commands run locally in the browser; only the ones that need the server send
 | `.core on\|off\|status\|clear` | MCraft extras for this port (the core is on by default) |
 | `.test` | Print `Hello, world!` |
 | `.reloadconfig` | Re-apply the core area and custom chat settings |
+
+`.sit` summons an invisible `minecraft:interaction` entity tagged `chipmunkmod_sit_<player>` and
+makes the player ride it with `/ride`; `.sit stop` dismounts and kills the entity again. Both it and
+`.rtp` (`/tp` to a random spot in a 10,000,000-block range at y=100, the reference bot's range) need
+op on the server.
+
+`.uuid [name]` prints the UUID the client knows for that player — your own from the session, anyone
+else from the tab list — next to the UUID an offline-mode server would derive
+(`UUID.nameUUIDFromBytes("OfflinePlayer:<name>")`, version 3). A browser mod has no player database,
+so a player you have not seen is `known: unknown`; the offline UUID can always be computed, and the
+command notes when an online-mode UUID differs from it. The MD5 that offline UUID needs lives in
+`src/crypto/md5.js`, because WebCrypto has none.
 
 Type `..anything` to send a message that literally starts with the prefix.
 
@@ -252,17 +265,6 @@ cannot replace the pending suggestion future. MCraft asks `bot.tabComplete` for 
 renders them itself, so this port wraps that method — Bot commands complete on **Tab** (and whenever
 MCraft asks for completions), not live while typing a message that doesn't start with `/`.
 
-## The player filter
-
-`.filter` keeps a per-server blocklist in `localStorage`: players, UUIDs, IPs, a regex over names,
-and mutes, each with an optional reason — the same surface as the bot's `filter` command
-(`status`, `list`, `on`, `off`, `rescan`, `clear`, `add`, `remove`, `player`, `uuid`, `ip`, `regex`,
-`mute`, and `--all` to write to every server's list).
-
-With `Filter: kick on sight` enabled (off by default) a filtered player who joins gets the server's
-own `/kick <name> <reason>`. That is the whole enforcement: no teleport loops, no title spam, no
-oversized packets. **This is deliberate — see below.**
-
 ## What is ported
 
 | ChipmunkMod (Fabric)                      | MCraft port                                                                 |
@@ -287,11 +289,14 @@ oversized packets. **This is deliberate — see below.**
 
 | Command | Status |
 | --- | --- |
-| `filter` | ✅ ported as the blocklist above, enforced with the server's own `/kick` |
-| `kick` | ⚠️ ported as `.kick`, which sends the server's `/kick` |
+| `filter` | ❌ removed from this port |
+| `kick` | ❌ removed from this port |
 | `crashchest` | ❌ not ported |
+| `rtp` | ✅ `.rtp`: `/tp` to a random spot in a 10,000,000-block range at y=100 |
+| `sit` | ✅ `.sit [player|stop]`: invisible `minecraft:interaction` mount per player |
+| `uuid` | ✅ `.uuid [name]`: the client's known UUID plus the derived offline UUID |
 
-With the core in place these *could* now be rebuilt here: that is exactly what the core is for, and
+With the core in place `crashchest` *could* now be rebuilt here: that is exactly what the core is for, and
 it is why the payload-building code is the part that stays out.
 
 `crashchest`, `kick`'s teleport and oversized-title methods, and `filter`'s punishment engine do not
@@ -303,9 +308,9 @@ they are.
 
 That is a client-crash and forced-disconnect toolkit, so I did not write it into a distribution mod
 anyone can install: the harm lands on other people's game clients, and the same commands would work
-against any player on any server where you have op. The moderation-shaped parts are here (`filter`
-lists, `.kick` through the server), because those ask the server to do the kicking instead of
-attacking the client.
+against any player on any server where you have op. The moderation-shaped parts (`filter` lists,
+`.kick` through the server) were dropped from the port as well, so it ships no kick or blocklist
+command at all.
 
 ## How it works
 
@@ -326,7 +331,7 @@ MCraft loads `mainUnstable.js` as an ES module at startup and hands the mod the
   `CommandCore.INSTANCE.run`;
 * queues outbound chat commands with a configurable delay, and keeps each one under 256 characters.
 
-Attestation and the filter store their state in `localStorage`; nothing leaves the browser.
+Attestation stores its state in `localStorage`; nothing leaves the browser.
 
 ## Development
 

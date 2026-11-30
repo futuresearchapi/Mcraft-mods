@@ -34,7 +34,8 @@ globalThis.bot = {
 }
 
 const commands = ['.help', '.help cloop', '.prefix !', '!prefix .', '.say hello', '.cloop list', '.selfcare op true', '.customchat enabled true',
-  '.attest status', '.music status', '.core status', '.filter status', '.filter list', '.validate hbot say hi', '.nonexistent', 'hello &cworld https://example.com']
+  '.attest status', '.music status', '.core status', '.sit', '.sit stop', '.rtp', '.uuid', '.uuid tester',
+  '.validate hbot say hi', '.nonexistent', 'hello &cworld https://example.com']
 
 let failed = false
 for (const mod of mods) {

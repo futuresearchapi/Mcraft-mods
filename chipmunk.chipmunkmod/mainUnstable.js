@@ -106,8 +106,6 @@ var createState = () => ({
     keyHash: null,
     warned: false
   },
-  /** @type {Set<string>} */
-  filterKicked: /* @__PURE__ */ new Set(),
   /** chatFilter.js: the wrapped bot.emit that hides command-set messages. */
   /** @type {{ installed: boolean, bot: any, originalEmit: any, wrappedEmit: any } | null} */
   chatFilter: null,
@@ -1124,15 +1122,6 @@ var storageSet = (key, value) => {
     globalThis.localStorage?.setItem(key, value);
   } catch (error) {
     console.warn("[chipmunkmod] could not save to localStorage", error);
-  }
-};
-var storageJson = (key, fallback) => {
-  const raw = storageGet(key);
-  if (!raw) return fallback;
-  try {
-    return JSON.parse(raw);
-  } catch (error) {
-    return fallback;
   }
 };
 var bytesToBase64 = (bytes) => {
@@ -2245,74 +2234,6 @@ var sendCustomChat = (message) => {
   sendPlainChat(message);
 };
 
-// chipmunk.chipmunkmod/src/filter.js
-var FILTER_STORAGE_KEY = "chipmunkmod:filter";
-var cleanPlayerName = (name) => String(name ?? "").replace(/\u00a7[0-9a-fk-or]/gi, "").trim().toLowerCase();
-var isUuid = (value) => /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(value) || /^[0-9a-f]{32}$/i.test(value);
-var isIpAddress = (value) => /^\d{1,3}(\.\d{1,3}){3}$/.test(String(value ?? "").trim());
-var filterServerId = () => {
-  const bot = getBot();
-  return String(bot?._client?.host ?? bot?._client?.serverHost ?? globalThis.location?.hostname ?? "default");
-};
-var loadFilterStore = () => storageJson(FILTER_STORAGE_KEY, {});
-var saveFilterStore = (store) => storageSet(FILTER_STORAGE_KEY, JSON.stringify(store));
-var emptyFilter = () => ({ enabled: true, players: [], uuids: [], ips: [], regex: null, mutes: [], reasons: {} });
-var normalizeFilter = (data) => {
-  const filter = data && typeof data === "object" ? data : emptyFilter();
-  if (typeof filter.enabled !== "boolean") filter.enabled = true;
-  for (const key of ["players", "uuids", "ips", "mutes"]) if (!Array.isArray(filter[key])) filter[key] = [];
-  if (!filter.reasons || typeof filter.reasons !== "object") filter.reasons = {};
-  if (filter.regex !== null && typeof filter.regex !== "string") filter.regex = null;
-  return filter;
-};
-var getFilter = () => {
-  const store = loadFilterStore();
-  const id = filterServerId();
-  if (!store[id]) {
-    store[id] = emptyFilter();
-    saveFilterStore(store);
-  }
-  store[id] = normalizeFilter(store[id]);
-  return store[id];
-};
-var filterReasonFor = (player) => {
-  const data = getFilter();
-  const reasons = data.reasons ?? {};
-  if (player?.uuid && reasons[player.uuid]) return String(reasons[player.uuid]);
-  const name = cleanPlayerName(player?.name ?? player?.username);
-  if (name && reasons[name]) return String(reasons[name]);
-  return "filtered";
-};
-var isFilteredPlayer = (player) => {
-  const data = getFilter();
-  if (data.enabled === false) return false;
-  const name = cleanPlayerName(player?.name ?? player?.username);
-  const self = cleanPlayerName(getBot()?.username);
-  if (!name || name === self) return false;
-  if (data.players.some((entry) => cleanPlayerName(entry) === name)) return true;
-  if (player?.uuid && data.uuids.some((entry) => String(entry) === String(player.uuid))) return true;
-  if (data.regex) {
-    try {
-      return new RegExp(data.regex, "i").test(name);
-    } catch (error) {
-      return false;
-    }
-  }
-  return false;
-};
-var filterSweep = () => {
-  if (!getBoolSetting("filterAutoKick", false)) return;
-  const bot = getBot();
-  if (!bot?.players) return;
-  for (const player of Object.values(bot.players)) {
-    if (!player?.username || !isFilteredPlayer(player)) continue;
-    if (state.filterKicked.has(player.username)) continue;
-    state.filterKicked.add(player.username);
-    sendCommand(`kick ${player.username} ${filterReasonFor(player)}`);
-    printError(`Kicked filtered player ${player.username}`);
-  }
-};
-
 // chipmunk.chipmunkmod/src/loops.js
 var addLoop = (command, interval) => {
   const text = command.replace(/^\//, "");
@@ -2653,19 +2574,16 @@ var attachToBot = (bot) => {
     state.clientListeners.push({ client, event: "declare_commands", handler: handleDeclareCommands });
   }
   state.serverCommands = null;
-  state.filterKicked.clear();
   resetSuggestions();
   installTabComplete(bot);
   state.core.enabled = getBoolSetting("commandCore", true);
   coreInit();
   selfCareCleanup();
   addTimer(setInterval(selfCareTick, 1e3));
-  addTimer(setInterval(filterSweep, 2e3));
   addTimer(setInterval(() => {
     if (!state.suggestions.received) requestSuggestions();
   }, suggestionsRetryInterval()));
   selfCareTick();
-  filterSweep();
 };
 
 // chipmunk.chipmunkmod/src/commands/attest.js
@@ -2912,203 +2830,6 @@ var registerEvalCommand = () => {
   });
 };
 
-// chipmunk.chipmunkmod/src/commands/filter.js
-var registerFilterCommand = () => {
-  registerCommand("filter", ".filter <status|list|on|off|add|remove|clear|player|uuid|ip|regex|mute> ... [--all]", "Manage the player filter for this server", (raw) => {
-    const tokens = raw.trim().split(/\s+/).filter(Boolean);
-    const all = tokens.includes("--all");
-    const args = tokens.filter((token) => token !== "--all");
-    const sub = String(args[0] || "status").toLowerCase();
-    const preview = (items, empty = "(none)") => {
-      if (!items?.length) return empty;
-      const shown = items.slice(0, 12).join(", ");
-      return items.length > 12 ? `${shown} (+${items.length - 12} more)` : shown;
-    };
-    const forEachTarget = (update) => {
-      getFilter();
-      const store = loadFilterStore();
-      const ids = all ? Object.keys(store) : [filterServerId()];
-      for (const id of ids) {
-        store[id] = normalizeFilter(store[id]);
-        update(store[id]);
-      }
-      saveFilterStore(store);
-    };
-    const addEntry = (key, value, reason) => {
-      const text = String(reason ?? "").trim();
-      forEachTarget((filter) => {
-        if (!filter[key].includes(value)) filter[key].push(value);
-        if (text) filter.reasons[value] = text;
-        else delete filter.reasons[value];
-      });
-      printChat(`Added filtered ${key === "players" ? "player" : key.slice(0, -1)} ${value}${all ? " on every server" : ""}`);
-    };
-    const removeEntry = (key, value) => {
-      let removed = false;
-      forEachTarget((filter) => {
-        const index = filter[key].indexOf(value);
-        if (index !== -1) {
-          filter[key].splice(index, 1);
-          removed = true;
-        }
-        delete filter.reasons[value];
-      });
-      return removed;
-    };
-    const clearKey = (key) => {
-      forEachTarget((filter) => {
-        filter[key] = [];
-        if (key !== "mutes") filter.reasons = {};
-      });
-      printChat(`Cleared filtered ${key}`);
-    };
-    const data = getFilter();
-    if (sub === "status") {
-      return printChat(
-        `filter ${data.enabled !== false ? "on" : "off"} | players:${data.players.length} uuids:${data.uuids.length} ips:${data.ips.length} regex:${data.regex ? "set" : "none"} mutes:${data.mutes.length} autoKick:${getBoolSetting("filterAutoKick", false) ? "on" : "off"}`
-      );
-    }
-    if (sub === "list") {
-      printChat(`Filter ${data.enabled !== false ? "on" : "off"} on ${filterServerId()}`);
-      printChat({ text: `Players: ${preview(data.players)}`, color: "gray" });
-      printChat({ text: `UUIDs: ${preview(data.uuids)}`, color: "gray" });
-      printChat({ text: `IPs: ${preview(data.ips)}`, color: "gray" });
-      printChat({ text: `Mutes: ${preview(data.mutes)}`, color: "gray" });
-      printChat({ text: `Regex: ${data.regex || "(none)"}`, color: "gray" });
-      return;
-    }
-    if (sub === "on" || sub === "off") {
-      forEachTarget((filter) => {
-        filter.enabled = sub === "on";
-      });
-      return printChat(`Filter ${sub === "on" ? "enabled" : "disabled"}.`);
-    }
-    if (sub === "rescan" || sub === "scan") {
-      filterSweep();
-      return printChat("Rescanned online players for filter matches.");
-    }
-    if (sub === "clear" || sub === "reset" || sub === "clearall") {
-      forEachTarget((filter) => Object.assign(filter, emptyFilter()));
-      return printChat("Cleared all filter data (players, uuids, ips, regex, mutes).");
-    }
-    if (sub === "clear-uuid" || sub === "clearuuid") return clearKey("uuids");
-    if (sub === "clear-ip" || sub === "clearip") return clearKey("ips");
-    if (sub === "clear-mute" || sub === "clearmute" || sub === "clear-mutes" || sub === "clearmutes") return clearKey("mutes");
-    if (sub === "add") {
-      const target = String(args[1] ?? "").trim();
-      const reason = args.slice(2).join(" ").trim();
-      if (!target) return printError("Usage: .filter add <player|uuid|ip> [reason] [--all]");
-      if (isUuid(target)) return addEntry("uuids", target, reason);
-      if (isIpAddress(target)) return addEntry("ips", target, reason);
-      return addEntry("players", cleanPlayerName(target), reason);
-    }
-    if (sub === "remove" || sub === "del" || sub === "delete") {
-      const target = args.slice(1).join(" ").trim();
-      if (!target) return printError("Usage: .filter remove <player|uuid|ip>");
-      const name = cleanPlayerName(target);
-      const removed = removeEntry("players", name) || removeEntry("uuids", target) || removeEntry("ips", target.trim()) || removeEntry("mutes", target);
-      return printChat(removed ? `Removed ${target} from filter.` : `Could not find ${target} in filter.`);
-    }
-    if (sub === "add-uuid" || sub === "adduuid") {
-      const value = String(args[1] ?? "").trim();
-      if (!isUuid(value)) return printError("Usage: .filter add-uuid <uuid> [reason] [--all]");
-      return addEntry("uuids", value, args.slice(2).join(" ").trim());
-    }
-    if (sub === "remove-uuid" || sub === "removeuuid") {
-      const value = args.slice(1).join(" ").trim();
-      if (!value) return printError("Usage: .filter remove-uuid <uuid>");
-      return printChat(removeEntry("uuids", value) ? `Removed filtered UUID ${value}` : "UUID not found.");
-    }
-    if (sub === "add-ip" || sub === "addip") {
-      const value = String(args[1] ?? "").trim();
-      if (!isIpAddress(value)) return printError("Usage: .filter add-ip <ip> [reason] [--all]");
-      return addEntry("ips", value, args.slice(2).join(" ").trim());
-    }
-    if (sub === "remove-ip" || sub === "removeip") {
-      const value = args.slice(1).join(" ").trim();
-      if (!value) return printError("Usage: .filter remove-ip <ip>");
-      return printChat(removeEntry("ips", value) ? `Removed filtered IP ${value}` : "IP not found.");
-    }
-    if (sub === "mute" || sub === "mutes" || sub === "unmute" || sub === "remove-mute") {
-      if (sub === "unmute" || sub === "remove-mute") {
-        const value = args.slice(1).join(" ").trim();
-        if (!value) return printError("Usage: .filter unmute <target>");
-        return printChat(removeEntry("mutes", value) ? `Removed filter mute ${value}` : "Mute target not found.");
-      }
-      const operation = String(args[1] || "list").toLowerCase();
-      if (operation === "add") {
-        const value = args.slice(2).join(" ").trim();
-        if (!value) return printError("Usage: .filter mute add <target>");
-        return addEntry("mutes", value, "");
-      }
-      if (operation === "remove" || operation === "del" || operation === "delete") {
-        const value = args.slice(2).join(" ").trim();
-        if (!value) return printError("Usage: .filter mute remove <target>");
-        return printChat(removeEntry("mutes", value) ? `Removed filter mute ${value}` : "Mute target not found.");
-      }
-      if (operation === "clear") return clearKey("mutes");
-      return printChat(`Filter mutes: ${preview(data.mutes)}`);
-    }
-    if (sub === "player" || sub === "players" || sub === "name" || sub === "names") {
-      const operation = String(args[1] || "list").toLowerCase();
-      if (operation === "add") {
-        const value = String(args[2] ?? "").trim();
-        if (!value) return printError("Usage: .filter player add <name> [reason] [--all]");
-        return addEntry("players", cleanPlayerName(value), args.slice(3).join(" ").trim());
-      }
-      if (operation === "remove" || operation === "del" || operation === "delete") {
-        const value = args.slice(2).join(" ").trim();
-        if (!value) return printError("Usage: .filter player remove <name>");
-        return printChat(removeEntry("players", cleanPlayerName(value)) ? `Removed filtered player ${cleanPlayerName(value)}` : "Player not found.");
-      }
-      if (operation === "clear") return clearKey("players");
-      return printChat(`Filtered players: ${preview(data.players)}`);
-    }
-    if (sub === "uuid" || sub === "uuids" || sub === "ip" || sub === "ips") {
-      const key = sub.startsWith("uuid") ? "uuids" : "ips";
-      const operation = String(args[1] || "list").toLowerCase();
-      if (operation === "add") {
-        const value = String(args[2] ?? "").trim();
-        if (!value) return printError(`Usage: .filter ${key === "uuids" ? "uuid" : "ip"} add <value> [reason] [--all]`);
-        if (key === "uuids" && !isUuid(value)) return printError(`Not a UUID: ${value}`);
-        if (key === "ips" && !isIpAddress(value)) return printError(`Not an IP: ${value}`);
-        return addEntry(key, value, args.slice(3).join(" ").trim());
-      }
-      if (operation === "remove" || operation === "del" || operation === "delete") {
-        const value = args.slice(2).join(" ").trim();
-        if (!value) return printError(`Usage: .filter ${key === "uuids" ? "uuid" : "ip"} remove <value>`);
-        return printChat(removeEntry(key, value) ? `Removed ${value}` : "Not found.");
-      }
-      if (operation === "clear") return clearKey(key);
-      return printChat(`${key === "uuids" ? "Filtered UUIDs" : "Filtered IPs"}: ${preview(data[key])}`);
-    }
-    if (sub === "regex") {
-      const operation = String(args[1] || "show").toLowerCase();
-      if (operation === "set") {
-        const pattern = args.slice(2).join(" ").trim();
-        if (!pattern) return printError("Usage: .filter regex set <pattern>");
-        try {
-          new RegExp(pattern);
-        } catch (error) {
-          return printError("Invalid regex.");
-        }
-        forEachTarget((filter) => {
-          filter.regex = pattern;
-        });
-        return printChat(`Filter regex set to ${pattern}`);
-      }
-      if (operation === "remove" || operation === "clear" || operation === "off") {
-        forEachTarget((filter) => {
-          filter.regex = null;
-        });
-        return printChat("Filter regex removed.");
-      }
-      return printChat(`Filter regex: ${getFilter().regex || "(none)"}`);
-    }
-    return printError("Usage: .filter <status|list|on|off|add|remove|clear|player|uuid|ip|regex|mute> ... [--all]");
-  });
-};
-
 // chipmunk.chipmunkmod/src/commands/help.js
 var registerHelpCommand = () => {
   registerCommand("help", ".help [command]", "List client commands", (raw) => {
@@ -3135,17 +2856,6 @@ var registerItemCommand = () => {
     const total = Number.isFinite(amount) && amount > 0 ? Math.min(amount, 64) : 1;
     sendCommand(`item replace entity @s hotbar.${slot} with ${spec} ${total}`);
     printChat(`Replaced your held item with ${total} ${spec}`);
-  });
-};
-
-// chipmunk.chipmunkmod/src/commands/kick.js
-var registerKickCommand = () => {
-  registerCommand("kick", ".kick <player|selector> [reason]", "Kick a player with the server's own /kick", (raw) => {
-    const trimmed = raw.trim();
-    if (!trimmed) return printError("Usage: .kick <player|selector> [reason]");
-    const [target, ...reason] = trimmed.split(/\s+/);
-    sendCommand(`kick ${target}${reason.length ? ` ${reason.join(" ")}` : ""}`);
-    printChat(`Asked the server to kick ${target}`);
   });
 };
 
@@ -3230,6 +2940,20 @@ var registerReloadConfigCommand = () => {
   });
 };
 
+// chipmunk.chipmunkmod/src/commands/rtp.js
+var RANGE = 1e7;
+var HEIGHT = 100;
+var registerRtpCommand = () => {
+  registerCommand("rtp", ".rtp", "Teleport yourself to a random spot far away", () => {
+    const target = getBot()?.username;
+    if (!target) return printError("No target.");
+    const x = Math.floor(Math.random() * RANGE);
+    const z = Math.floor(Math.random() * RANGE);
+    printChat(`Teleporting ${target} to ${x} ${HEIGHT} ${z}`);
+    sendCommand(`tp ${target} ${x} ${HEIGHT} ${z}`);
+  });
+};
+
 // chipmunk.chipmunkmod/src/commands/say.js
 var registerSayCommand = () => {
   registerCommand("say", ".say <message>", "Send a chat message without custom chat", (raw) => {
@@ -3248,6 +2972,28 @@ var registerSelfcareCommand = () => {
     if (!key) return printError(`Unknown self care module: ${module}`);
     state.settings[key] = enabled;
     printChat(`The ${module.toLowerCase()} self care is now ${enabled ? "enabled" : "disabled"}`);
+  });
+};
+
+// chipmunk.chipmunkmod/src/commands/sit.js
+var NAME = /^[A-Za-z0-9_]{1,16}$/;
+var tagFor = (name) => `chipmunkmod_sit_${name.toLowerCase()}`;
+var registerSitCommand = () => {
+  registerCommand("sit", ".sit [player|stop]", "Sit on an invisible interaction entity", (raw, args) => {
+    const asked = (args[0] ?? "").trim();
+    const stop = asked.toLowerCase() === "stop";
+    const target = stop ? (args[1] ?? "").trim() || getBot()?.username || "" : asked || getBot()?.username || "";
+    if (!target) return printError("No target.");
+    if (!NAME.test(target)) return printError("That is not a Minecraft name.");
+    const tag = tagFor(target);
+    if (stop) {
+      sendCommand(`ride ${target} dismount`);
+      sendCommand(`execute at ${target} run kill @e[type=minecraft:interaction,tag=${tag},limit=1,sort=nearest]`);
+      return printChat(`${target} is up.`);
+    }
+    sendCommand(`execute at ${target} run summon minecraft:interaction ~ ~ ~ {Tags:["${tag}"],width:0.0f,height:0.0f}`);
+    sendCommand(`execute at ${target} run ride ${target} mount @e[type=minecraft:interaction,tag=${tag},limit=1,sort=nearest]`);
+    return printChat(`${target} sits.`);
   });
 };
 
@@ -3286,6 +3032,175 @@ var registerTestCommand = () => {
   });
 };
 
+// chipmunk.chipmunkmod/src/crypto/md5.js
+var SHIFTS = [
+  7,
+  12,
+  17,
+  22,
+  7,
+  12,
+  17,
+  22,
+  7,
+  12,
+  17,
+  22,
+  7,
+  12,
+  17,
+  22,
+  5,
+  9,
+  14,
+  20,
+  5,
+  9,
+  14,
+  20,
+  5,
+  9,
+  14,
+  20,
+  5,
+  9,
+  14,
+  20,
+  4,
+  11,
+  16,
+  23,
+  4,
+  11,
+  16,
+  23,
+  4,
+  11,
+  16,
+  23,
+  4,
+  11,
+  16,
+  23,
+  6,
+  10,
+  15,
+  21,
+  6,
+  10,
+  15,
+  21,
+  6,
+  10,
+  15,
+  21,
+  6,
+  10,
+  15,
+  21
+];
+var CONSTANTS = new Int32Array(64);
+for (let i = 0; i < 64; i += 1) {
+  CONSTANTS[i] = Math.floor(Math.abs(Math.sin(i + 1)) * 4294967296) | 0;
+}
+var rotateLeft = (value, count) => value << count | value >>> 32 - count;
+var md52 = (bytes) => {
+  const bitLength = bytes.length * 8;
+  const padded = new Uint8Array(((bytes.length + 8 >>> 6) + 1) * 64);
+  padded.set(bytes);
+  padded[bytes.length] = 128;
+  const view = new DataView(padded.buffer);
+  view.setUint32(padded.length - 8, bitLength >>> 0, true);
+  view.setUint32(padded.length - 4, Math.floor(bitLength / 4294967296), true);
+  let a0 = 1732584193;
+  let b0 = 4023233417 | 0;
+  let c0 = 2562383102 | 0;
+  let d0 = 271733878;
+  for (let offset = 0; offset < padded.length; offset += 64) {
+    const words = new Int32Array(16);
+    for (let i = 0; i < 16; i += 1) words[i] = view.getInt32(offset + i * 4, true);
+    let a = a0;
+    let b = b0;
+    let c = c0;
+    let d = d0;
+    for (let i = 0; i < 64; i += 1) {
+      let f;
+      let g;
+      if (i < 16) {
+        f = b & c | ~b & d;
+        g = i;
+      } else if (i < 32) {
+        f = d & b | ~d & c;
+        g = (5 * i + 1) % 16;
+      } else if (i < 48) {
+        f = b ^ c ^ d;
+        g = (3 * i + 5) % 16;
+      } else {
+        f = c ^ (b | ~d);
+        g = 7 * i % 16;
+      }
+      const temp = d;
+      d = c;
+      c = b;
+      const sum = a + f + CONSTANTS[i] + words[g] | 0;
+      b = b + rotateLeft(sum, SHIFTS[i]) | 0;
+      a = temp;
+    }
+    a0 = a0 + a | 0;
+    b0 = b0 + b | 0;
+    c0 = c0 + c | 0;
+    d0 = d0 + d | 0;
+  }
+  const digest = new Uint8Array(16);
+  const digestView = new DataView(digest.buffer);
+  digestView.setInt32(0, a0, true);
+  digestView.setInt32(4, b0, true);
+  digestView.setInt32(8, c0, true);
+  digestView.setInt32(12, d0, true);
+  return digest;
+};
+
+// chipmunk.chipmunkmod/src/uuid.js
+var encoder2 = new TextEncoder();
+var offlineUuid = (name) => {
+  const digest = md52(encoder2.encode(`OfflinePlayer:${name}`));
+  digest[6] = digest[6] & 15 | 48;
+  digest[8] = digest[8] & 63 | 128;
+  const hex = Array.from(digest, (byte) => byte.toString(16).padStart(2, "0")).join("");
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
+};
+var normalizeUuid = (uuid) => {
+  const hex = String(uuid ?? "").trim().toLowerCase().replace(/[^0-9a-f]/g, "");
+  if (hex.length !== 32) return null;
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
+};
+
+// chipmunk.chipmunkmod/src/commands/uuid.js
+var NAME2 = /^[A-Za-z0-9_]{1,16}$/;
+var findPlayer = (name) => {
+  const bot = getBot();
+  const lower = name.toLowerCase();
+  if (String(bot?.username ?? "").toLowerCase() === lower) {
+    return bot?.player ?? bot?.players?.[bot?.username] ?? null;
+  }
+  for (const [playerName, player] of Object.entries(bot?.players ?? {})) {
+    if (playerName.toLowerCase() === lower) return player;
+  }
+  return null;
+};
+var registerUuidCommand = () => {
+  registerCommand("uuid", ".uuid [name]", "Resolve a player name to its known and offline-mode UUIDs", (raw, args) => {
+    const name = (args[0] ?? "").trim() || getBot()?.username || "";
+    if (!name) return printError("Usage: .uuid [name]");
+    if (!NAME2.test(name)) return printError("That is not a Minecraft name.");
+    const known = normalizeUuid(findPlayer(name)?.uuid);
+    const derived = offlineUuid(name);
+    const parts = [`known: ${known ?? "unknown"}`, `offline: ${derived}`];
+    if (known && known !== derived) parts.push("(online-mode account: offline UUID differs)");
+    printChat(`${name} \u2014 ${parts.join(" | ")}`);
+  });
+};
+
 // chipmunk.chipmunkmod/src/commands/validate.js
 var registerValidateCommand = () => {
   registerCommand("validate", ".validate hbot|sbot|chomens|nitori|qilk|nbot|kittycorp <command>", "Validate a bot command", (raw) => {
@@ -3313,8 +3228,9 @@ var registerCommands = () => {
   registerCoreCommand();
   registerEvalCommand();
   registerItemCommand();
-  registerKickCommand();
-  registerFilterCommand();
+  registerSitCommand();
+  registerRtpCommand();
+  registerUuidCommand();
   registerValidateCommand();
   registerSuggestionsCommand();
   registerTestCommand();

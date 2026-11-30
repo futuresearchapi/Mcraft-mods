@@ -61,8 +61,6 @@ export const createState = () => ({
     keyHash: null,
     warned: false,
   },
-  /** @type {Set<string>} */
-  filterKicked: new Set(),
   /** chatFilter.js: the wrapped bot.emit that hides command-set messages. */
   /** @type {{ installed: boolean, bot: any, originalEmit: any, wrappedEmit: any } | null} */
   chatFilter: null,
