@@ -42,6 +42,10 @@ const defaultCommands = ['.help', '.help cloop', '.prefix !', '!prefix .', '.say
 const commandSets = {
   'optmstc.kaboomserverlist': ['.ksl', '.ksl status', '.ksl list 3', '.ksl search kaboom', '.ksl join 0', '.ksl join 91.99.119.210', '.ksl join norat.pw:25565',
     '.ksl refresh', '.ksl ui', '.ksl help', '.nonexistent'],
+  'meteordevelopment.meteorclient': ['.help', '.modules', '.modules movement', '.modules search aura',
+    '.toggle sprint', '.toggle sprint', '.settings kill-aura', '.settings kill-aura range',
+    '.set sprint keep-sprint true', '.set sprint nope 1', '.reset sprint', '.reset sprint keep-sprint',
+    '.enable flight', '.disable flight', '.gui', '.toggle nope', '.meteor', '.h', '.t nope'],
   'parker2991.skidbot': ['c.help', 'c.help cloop', 'c.prefix c.', 'c.echo hello', 'c.cloop add 5000 say hi', 'c.cloop list',
     'c.cloop remove 0', 'c.cloop clear', 'c.selfcare op false', 'c.selfcare gamemode true', 'c.selfcare nope',
     'c.core', 'c.core say hi', 'c.rc', 'c.validate chomens say hi', 'c.validate nitoribot', 'c.suggestions status',

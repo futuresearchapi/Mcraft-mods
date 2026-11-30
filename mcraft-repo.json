@@ -308,6 +308,27 @@
                     "hint": "Ask Mojang's session server for the name behind a server owner's UUID. Browsers usually block that response, so owners then show as ???"
                 }
             }
+        },
+        {
+            "name": "meteordevelopment.meteorclient",
+            "version": "0.1.0",
+            "scriptMainUnstable": true,
+            "description": "Meteor Client for MCraft: Meteor's 169 modules in six categories with their settings, Meteor's commands and module list",
+            "author": "futuresearchapi",
+            "settings": {
+                "commandPrefix": {
+                    "label": "Client command prefix",
+                    "type": "input",
+                    "default": ".",
+                    "hint": "Meteor's own prefix. ChipmunkMod uses \".\" too, so change this to something else (for example \";\") when both mods are enabled"
+                },
+                "chatFeedback": {
+                    "label": "Chat feedback",
+                    "type": "toggle",
+                    "default": true,
+                    "hint": "Print a line when a module is toggled, like Meteor's Config.chatFeedback"
+                }
+            }
         }
     ]
 }

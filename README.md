@@ -9,7 +9,9 @@ browser:
 * [SkiBot](https://code.chipmunk.land/Parker2991/SkiBot) — Parker2991's Java client bot for
   kaboom.pw, ported as **SkidBot**;
 * [Kaboom Server List](https://code.chipmunk.land/opt/kaboom-server-list-mod) — OptimisticDev's
-  Fabric mod that puts Kaboom's public server list in the multiplayer screen.
+  Fabric mod that puts Kaboom's public server list in the multiplayer screen;
+* [Meteor Client](https://github.com/MeteorDevelopment/meteor-client) — MeteorDevelopment's utility
+  client, ported module for module: its 169 modules, their settings, its commands and module list.
 
 Layout follows the [mcraft-client-mods](https://github.com/zardoy/mcraft-client-mods) template:
 one folder per package, `mainUnstable.js` inside it, and an `mcraft-repo.json` manifest.
@@ -22,13 +24,16 @@ parker2991.skidbot/
   mainUnstable.js
 optmstc.kaboomserverlist/
   mainUnstable.js
+meteordevelopment.meteorclient/
+  mainUnstable.js
 ```
 
 ## Install
 
 1. Open MCraft, go to the **Mods** page.
 2. **Add repository** and enter `futuresearchapi/Mcraft-mods`.
-3. Install and enable **ChipmunkMod**, **SkidBot** and **Kaboom Server List**, or any combination.
+3. Install and enable **ChipmunkMod**, **SkidBot**, **Kaboom Server List** and **Meteor Client**, or
+   any combination.
 
 Both mods activate on every server you join. Their settings (prefix, chat format, self care toggles,
 attestation, bot keys) appear in the mod's settings panel and are stored with the other MCraft
@@ -208,6 +213,59 @@ port it pings, not something you append (a link to `norat.pw:10169` goes nowhere
 server). Servers that are listed by IP address work the same way: `Blackbox` at `91.99.119.210`
 joins as `?ip=91.99.119.210`, and `.ksl join` also takes an address that is not in the list at all -
 a domain or a raw IP, with or without a port.
+
+## Meteor Client
+
+The `meteordevelopment.meteorclient` package ports
+[Meteor Client](https://github.com/MeteorDevelopment/meteor-client) (MeteorDevelopment, GPL-3.0). The
+module set is exactly the one `Modules.java` registers: **169 modules** in Meteor's six categories —
+Combat (29), Player (31), Movement (31), Render (38), World (24), Misc (16) — each with the name,
+description, aliases and settings its Java source declares, 1247 settings in all.
+`src/systems/modules/catalog.js` is that catalog, generated from the Java sources; nothing is added,
+renamed or dropped.
+
+Meteor's framework is ported with it: `Category`, `Module` (toggle with chat feedback, keybind,
+favourite), `Settings` and its setting types (`BoolSetting`, `IntSetting`, `DoubleSetting`,
+`StringSetting`, `EnumSetting`, `ColorSetting`, list settings, …), and a config that keeps the active
+modules and their settings in `localStorage` under `meteorclient:config`, the way Meteor keeps
+`meteor-client/config`.
+
+| Command | Description |
+| --- | --- |
+| `.toggle <module>` / `.t <module>` | Turn a module on or off |
+| `.enable <module>` / `.disable <module>` | Turn it on, or off |
+| `.modules [category\|search <text>]` / `.m` | Meteor's module list, grouped by category |
+| `.settings <module> [setting]` | A module's settings, with their descriptions |
+| `.set <module> <setting> <value>` | Change one setting |
+| `.reset <module> [setting]` | Reset a module or one of its settings |
+| `.gui` | The module list as a panel: category tabs, search, toggles, settings |
+| `.help` / `.h` / `.meteor` | The command list |
+
+The prefix is Meteor's `.`. ChipmunkMod uses `.` as well: when both mods are enabled, change this mod's
+prefix in its settings (to `;`, for example). Both wrap `bot.chat`, and this port hands a line it does
+not know back down the chain, but whichever wrapper sits first still sees the line first.
+
+### Which modules do something
+
+Meteor subscribes to Fabric events and mixes into the Minecraft client — `onTick`, `onRender` and a
+render pipeline for its 38 Render modules, packet events for the anti-cheat modules, and
+`Minecraft.getInstance()` everywhere else. MCraft runs the game through a mineflayer-style bot on a web
+page, which gives a module the bot's controls, inventory, packets and chat, and nothing to draw with.
+
+21 modules are therefore ported with real behaviour (`src/systems/modules/behaviour.js`):
+`sprint`, `sneak`, `auto-walk`, `auto-jump`, `kill-aura`, `auto-armor`, `auto-weapon`, `auto-totem`,
+`auto-log`, `auto-eat`, `auto-respawn`, `anti-afk`, `auto-clicker`, `auto-shearer`, `auto-breed`,
+`auto-mount`, `auto-fish`, `spam`, `auto-reconnect`, `packet-logger` and `notifier`. They use the
+module's own Meteor settings (`range`, `hit-delay`, `hunger-threshold`, `messages` + `delay` in ticks,
+`health`, …), so `.set` and the panel change the same values the Java module reads.
+
+The other 148 keep their place, name, description and settings — the module surface is Meteor's — but
+report *"this client has no hook for it"* when enabled. That is the platform, not a missing module:
+ESP, Tracers, XRay, Fullbright, Freecam, Nametags, Chams, Hole ESP and the rest draw through Meteor's
+renderer, and Burrow, Surround, No Fall, Velocity and the rest depend on mixins into the client's
+movement and packet code. A page cannot reach either. Meteor's HUD editor, macros, friends/enemies and
+profiles are not ported for the same reason (there is no HUD to edit and no screen to put them in);
+the module list panel is this port's ClickGUI.
 
 ## Chat attestation
 
