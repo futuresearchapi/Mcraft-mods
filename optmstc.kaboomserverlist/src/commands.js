@@ -1,6 +1,7 @@
 //@ts-check
 import { printChat, printError } from './output.js'
 import {
+  addressEntry,
   apiUrl,
   displayEntries,
   entryLine,
@@ -89,7 +90,7 @@ export const registerCommands = () => {
 
       case 'join': {
         if (!argument) return printError(`Usage: ${getCommandPrefix()}ksl join <number|address|name>`)
-        const entry = findEntry(argument)
+        const entry = findEntry(argument) ?? addressEntry(argument)
         if (!entry) return printError(`No server matches "${argument}". ${getCommandPrefix()}ksl list shows the numbers`)
         printChat(`Joining ${entry.name} at ${entry.address}`)
         if (!join(entry)) printError('This client cannot navigate to a server')

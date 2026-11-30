@@ -235,6 +235,22 @@ var findEntry = (value) => {
   const lower = needle.toLowerCase();
   return entries.find((entry) => entry.address.toLowerCase() === lower) ?? entries.find((entry) => entry.name.toLowerCase() === lower) ?? entries.find((entry) => entry.name.toLowerCase().includes(lower)) ?? null;
 };
+var addressEntry = (value) => {
+  const address = String(value ?? "").trim().replace(/^https?:\/\//i, "").replace(/\/.*$/, "");
+  if (!/^[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?(?::[0-9]{1,5})?$/i.test(address)) return null;
+  const known = displayEntries().find((entry) => entry.address.toLowerCase() === address.toLowerCase());
+  if (known) return known;
+  return {
+    index: -1,
+    name: address,
+    address,
+    online: 0,
+    owner: null,
+    ownerName: null,
+    version: null,
+    latency: 0
+  };
+};
 var join = (entry) => {
   const location = globalThis.location;
   if (!entry) return false;
@@ -463,7 +479,7 @@ var registerCommands = () => {
       }
       case "join": {
         if (!argument) return printError(`Usage: ${getCommandPrefix()}ksl join <number|address|name>`);
-        const entry = findEntry(argument);
+        const entry = findEntry(argument) ?? addressEntry(argument);
         if (!entry) return printError(`No server matches "${argument}". ${getCommandPrefix()}ksl list shows the numbers`);
         printChat(`Joining ${entry.name} at ${entry.address}`);
         if (!join(entry)) printError("This client cannot navigate to a server");

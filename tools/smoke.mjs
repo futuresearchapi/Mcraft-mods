@@ -40,7 +40,7 @@ const defaultCommands = ['.help', '.help cloop', '.prefix !', '!prefix .', '.say
 
 // Each mod has its own prefix (SkiBot keeps its `c.` console prefix).
 const commandSets = {
-  'optmstc.kaboomserverlist': ['.ksl', '.ksl status', '.ksl list 3', '.ksl search kaboom', '.ksl join 0',
+  'optmstc.kaboomserverlist': ['.ksl', '.ksl status', '.ksl list 3', '.ksl search kaboom', '.ksl join 0', '.ksl join 91.99.119.210', '.ksl join norat.pw:25565',
     '.ksl refresh', '.ksl ui', '.ksl help', '.nonexistent'],
   'parker2991.skidbot': ['c.help', 'c.help cloop', 'c.prefix c.', 'c.echo hello', 'c.cloop add 5000 say hi', 'c.cloop list',
     'c.cloop remove 0', 'c.cloop clear', 'c.selfcare op false', 'c.selfcare gamemode true', 'c.selfcare nope',

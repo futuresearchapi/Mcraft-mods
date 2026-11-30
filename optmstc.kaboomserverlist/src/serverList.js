@@ -215,6 +215,31 @@ export const findEntry = (value) => {
 }
 
 /**
+ * `.ksl join <address>` also takes an address that is not in the list: a domain
+ * or a raw IPv4, with or without a port (`91.99.119.210`,
+ * `91.99.119.210:25565`, `norat.pw`, `https://norat.pw/`). Null when the
+ * argument is not address-shaped, so names still go through `findEntry`.
+ */
+export const addressEntry = (value) => {
+  const address = String(value ?? '').trim().replace(/^https?:\/\//i, '').replace(/\/.*$/, '')
+  if (!/^[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?(?::[0-9]{1,5})?$/i.test(address)) return null
+
+  const known = displayEntries().find(entry => entry.address.toLowerCase() === address.toLowerCase())
+  if (known) return known
+
+  return {
+    index: -1,
+    name: address,
+    address,
+    online: 0,
+    owner: null,
+    ownerName: null,
+    version: null,
+    latency: 0,
+  }
+}
+
+/**
  * `ServerSelectionList`'s join, as far as a browser mod can do it: MCraft
  * connects from its own page, so this navigates to the same client with the
  * server prefilled (`ip`), asking it to connect straight away (`autoConnect`).

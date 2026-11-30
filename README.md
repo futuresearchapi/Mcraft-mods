@@ -189,7 +189,7 @@ MCraft's multiplayer screen is its own React UI with no hook for a mod, so inste
 | `.ksl` / `.ksl status` | How many servers are up, when the list was fetched, the API in use |
 | `.ksl list [count]` | The list, most players first (10 by default) |
 | `.ksl search <text>` | Match a name, address or owner |
-| `.ksl join <number\|address\|name>` | Join that server |
+| `.ksl join <number\|address\|name>` | Join that server, or any address you type (domain or raw IP, with or without `:port`) |
 | `.ksl refresh` | Fetch the list now |
 | `.ksl api <url>` | Point the mod at another list |
 | `.ksl ui` | The list as a panel over the client: refresh, and one click to join |
@@ -205,7 +205,9 @@ so in most browsers an owner stays `???` (the list itself allows CORS and is una
 because the browser client reaches servers through its proxy, which has no such check. The address a
 server is joined on is `raw.address` as-is, like the Fabric mod: the API's `port` is the forwarding
 port it pings, not something you append (a link to `norat.pw:10169` goes nowhere; `norat.pw` is the
-server).
+server). Servers that are listed by IP address work the same way: `Blackbox` at `91.99.119.210`
+joins as `?ip=91.99.119.210`, and `.ksl join` also takes an address that is not in the list at all -
+a domain or a raw IP, with or without a port.
 
 ## Chat attestation
 
