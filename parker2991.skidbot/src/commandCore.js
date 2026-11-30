@@ -152,7 +152,7 @@ export const coreRun = (command) => {
   try {
     writeCommandBlock(position, text, MODE_AUTO, FLAG_AUTOMATIC)
   } catch (error) {
-    console.warn('[skibot] could not write the command block', error)
+    console.warn('[skidbot] could not write the command block', error)
     return false
   }
 

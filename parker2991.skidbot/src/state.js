@@ -87,4 +87,16 @@ export const createState = () => ({
   /** Game mode as reported by the server, for the gamemode self care. */
   /** @type {string | null} */
   gameMode: null,
+
+  /** chat attestation: the loaded Ed25519 identity and its key hash. */
+  attestation: {
+    ready: false,
+    /** @type {Uint8Array | null} */
+    seed: null,
+    /** @type {Uint8Array | null} */
+    publicKey: null,
+    /** @type {Uint8Array | null} */
+    keyHash: null,
+    warned: false,
+  },
 })

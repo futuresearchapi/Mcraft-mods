@@ -1,6 +1,254 @@
-// GENERATED FILE: do not edit. Built from parker2991.skibot/src by `npm run build`.
+// GENERATED FILE: do not edit. Built from parker2991.skidbot/src by `npm run build`.
 
-// parker2991.skibot/src/constants.js
+// parker2991.skidbot/src/storage.js
+var storageGet = (key) => {
+  try {
+    return globalThis.localStorage?.getItem(key) ?? null;
+  } catch (error) {
+    return null;
+  }
+};
+var storageSet = (key, value) => {
+  try {
+    globalThis.localStorage?.setItem(key, value);
+  } catch (error) {
+    console.warn("[chipmunkmod] could not save to localStorage", error);
+  }
+};
+var bytesToBase64 = (bytes) => {
+  let binary = "";
+  for (const byte of bytes) binary += String.fromCharCode(byte);
+  return globalThis.btoa(binary);
+};
+var base64ToBytes = (text) => {
+  const binary = globalThis.atob(String(text).replace(/[^A-Za-z0-9+/=]/g, ""));
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
+  return bytes;
+};
+var concatBytes = (...arrays) => {
+  const length = arrays.reduce((total, array) => total + array.length, 0);
+  const result = new Uint8Array(length);
+  let offset = 0;
+  for (const array of arrays) {
+    result.set(array, offset);
+    offset += array.length;
+  }
+  return result;
+};
+var bigIntToBytesBE = (value, length) => {
+  const bytes = new Uint8Array(length);
+  let remaining = value;
+  for (let i = length - 1; i >= 0; i--) {
+    bytes[i] = Number(remaining & 0xffn);
+    remaining >>= 8n;
+  }
+  return bytes;
+};
+var bigIntToBytesLE = (value, length) => {
+  const bytes = new Uint8Array(length);
+  let remaining = value;
+  for (let i = 0; i < length; i++) {
+    bytes[i] = Number(remaining & 0xffn);
+    remaining >>= 8n;
+  }
+  return bytes;
+};
+var bytesToBigIntLE = (bytes) => {
+  let value = 0n;
+  for (let i = bytes.length - 1; i >= 0; i--) value = value << 8n | BigInt(bytes[i]);
+  return value;
+};
+
+// parker2991.skidbot/src/crypto/ed25519.js
+var ED_P = 2n ** 255n - 19n;
+var ED_N = 2n ** 252n + 27742317777372353535851937790883648493n;
+var ED_D = 37095705934669439343138083508754565189542113879843219016388785533085940283555n;
+var ED_GX = 15112221349535400772501151409588531511454012693041857206046113283949847762202n;
+var ED_GY = 46316835694926478169428394003475163141307993866256225615783033603165251855960n;
+var ED_G = [ED_GX, ED_GY, 1n, ED_GX * ED_GY % ED_P];
+var edMod = (value) => {
+  const result = value % ED_P;
+  return result >= 0n ? result : result + ED_P;
+};
+var edPow = (base, exponent) => {
+  let result = 1n;
+  let b = edMod(base);
+  let e = exponent;
+  while (e > 0n) {
+    if (e & 1n) result = result * b % ED_P;
+    b = b * b % ED_P;
+    e >>= 1n;
+  }
+  return result;
+};
+var edInv = (value) => edPow(value, ED_P - 2n);
+var edAdd = (left, right) => {
+  const [x1, y1, z1, t1] = left;
+  const [x2, y2, z2, t2] = right;
+  const a = edMod((y1 - x1) * (y2 - x2));
+  const b = edMod((y1 + x1) * (y2 + x2));
+  const c = edMod(t1 * 2n * ED_D * t2);
+  const d = edMod(z1 * 2n * z2);
+  const e = b - a;
+  const f = d - c;
+  const g = d + c;
+  const h = b + a;
+  return [edMod(e * f), edMod(g * h), edMod(f * g), edMod(e * h)];
+};
+var edMul = (point, scalar) => {
+  let result = [0n, 1n, 1n, 0n];
+  let addend = point;
+  let remaining = scalar;
+  while (remaining > 0n) {
+    if (remaining & 1n) result = edAdd(result, addend);
+    addend = edAdd(addend, addend);
+    remaining >>= 1n;
+  }
+  return result;
+};
+var edEncodePoint = (point) => {
+  const [x, y, z] = point;
+  const inverse = edInv(z);
+  const px = edMod(x * inverse);
+  const py = edMod(y * inverse);
+  const bytes = bigIntToBytesLE(py, 32);
+  if (px & 1n) bytes[31] |= 128;
+  return bytes;
+};
+var sha512 = async (bytes) => new Uint8Array(await globalThis.crypto.subtle.digest("SHA-512", bytes));
+var ed25519PublicKey = async (seed) => {
+  const hash = await sha512(seed);
+  const scalarBytes = hash.slice(0, 32);
+  scalarBytes[0] &= 248;
+  scalarBytes[31] &= 127;
+  scalarBytes[31] |= 64;
+  return edEncodePoint(edMul(ED_G, bytesToBigIntLE(scalarBytes)));
+};
+var ed25519Sign = async (seed, message) => {
+  const hash = await sha512(seed);
+  const scalarBytes = hash.slice(0, 32);
+  scalarBytes[0] &= 248;
+  scalarBytes[31] &= 127;
+  scalarBytes[31] |= 64;
+  const scalar = bytesToBigIntLE(scalarBytes);
+  const publicKey = edEncodePoint(edMul(ED_G, scalar));
+  const prefix = hash.slice(32);
+  const r = bytesToBigIntLE(await sha512(concatBytes(prefix, message))) % ED_N;
+  const encodedR = edEncodePoint(edMul(ED_G, r));
+  const k = bytesToBigIntLE(await sha512(concatBytes(encodedR, publicKey, message))) % ED_N;
+  const s = (r + k * scalar) % ED_N;
+  return concatBytes(encodedR, bigIntToBytesLE(s, 32));
+};
+
+// parker2991.skidbot/src/crypto/sha3.js
+var MASK_64 = 0xffffffffffffffffn;
+var KECCAK_ROUND_CONSTANTS = [
+  0x0000000000000001n,
+  0x0000000000008082n,
+  0x800000000000808an,
+  0x8000000080008000n,
+  0x000000000000808bn,
+  0x0000000080000001n,
+  0x8000000080008081n,
+  0x8000000000008009n,
+  0x000000000000008an,
+  0x0000000000000088n,
+  0x0000000080008009n,
+  0x000000008000000an,
+  0x000000008000808bn,
+  0x800000000000008bn,
+  0x8000000000008089n,
+  0x8000000000008003n,
+  0x8000000000008002n,
+  0x8000000000000080n,
+  0x000000000000800an,
+  0x800000008000000an,
+  0x8000000080008081n,
+  0x8000000000008080n,
+  0x0000000080000001n,
+  0x8000000080008008n
+];
+var KECCAK_ROTATION_OFFSETS = [
+  0,
+  1,
+  62,
+  28,
+  27,
+  36,
+  44,
+  6,
+  55,
+  20,
+  3,
+  10,
+  43,
+  25,
+  39,
+  41,
+  45,
+  15,
+  21,
+  8,
+  18,
+  2,
+  61,
+  56,
+  14
+];
+var rotateLeft64 = (value, shift) => {
+  const amount = BigInt(shift);
+  if (amount === 0n) return value;
+  return (value << amount | value >> 64n - amount) & MASK_64;
+};
+var keccakF1600 = (state2) => {
+  for (let round = 0; round < 24; round++) {
+    const columns = new Array(5);
+    for (let x = 0; x < 5; x++) {
+      columns[x] = state2[x] ^ state2[x + 5] ^ state2[x + 10] ^ state2[x + 15] ^ state2[x + 20];
+    }
+    for (let x = 0; x < 5; x++) {
+      const delta = columns[(x + 4) % 5] ^ rotateLeft64(columns[(x + 1) % 5], 1);
+      for (let y = 0; y < 5; y++) state2[x + 5 * y] ^= delta;
+    }
+    const rotated = new Array(25).fill(0n);
+    for (let x = 0; x < 5; x++) {
+      for (let y = 0; y < 5; y++) {
+        rotated[y + 5 * ((2 * x + 3 * y) % 5)] = rotateLeft64(state2[x + 5 * y], KECCAK_ROTATION_OFFSETS[x + 5 * y]);
+      }
+    }
+    for (let y = 0; y < 5; y++) {
+      for (let x = 0; x < 5; x++) {
+        state2[x + 5 * y] = rotated[x + 5 * y] ^ ~rotated[(x + 1) % 5 + 5 * y] & MASK_64 & rotated[(x + 2) % 5 + 5 * y];
+      }
+    }
+    state2[0] ^= KECCAK_ROUND_CONSTANTS[round];
+  }
+};
+var sha3_224 = (input) => {
+  const rate = 144;
+  const state2 = new Array(25).fill(0n);
+  const paddedLength = (Math.floor(input.length / rate) + 1) * rate;
+  const padded = new Uint8Array(paddedLength);
+  padded.set(input);
+  padded[input.length] = 6;
+  padded[paddedLength - 1] |= 128;
+  for (let offset = 0; offset < paddedLength; offset += rate) {
+    for (let lane = 0; lane < rate / 8; lane++) {
+      let value = 0n;
+      for (let byte = 7; byte >= 0; byte--) value = value << 8n | BigInt(padded[offset + lane * 8 + byte]);
+      state2[lane] ^= value;
+    }
+    keccakF1600(state2);
+  }
+  const digest = new Uint8Array(28);
+  for (let i = 0; i < 28; i++) {
+    digest[i] = Number(state2[Math.floor(i / 8)] >> BigInt(8 * (i % 8)) & 0xffn);
+  }
+  return digest;
+};
+
+// parker2991.skidbot/src/constants.js
 var DEFAULT_COMMAND_PREFIX = "c.";
 var CORE_AREA = {
   start: { x: 0, y: 0, z: 0 },
@@ -17,7 +265,7 @@ var HIDDEN_TRANSLATION_KEYS = /* @__PURE__ */ new Set([
   "multiplayer.message_not_delivered"
 ]);
 
-// parker2991.skibot/src/state.js
+// parker2991.skidbot/src/state.js
 var state = null;
 var setState = (value) => {
   state = value;
@@ -90,10 +338,21 @@ var createState = () => ({
   chatFilter: null,
   /** Game mode as reported by the server, for the gamemode self care. */
   /** @type {string | null} */
-  gameMode: null
+  gameMode: null,
+  /** chat attestation: the loaded Ed25519 identity and its key hash. */
+  attestation: {
+    ready: false,
+    /** @type {Uint8Array | null} */
+    seed: null,
+    /** @type {Uint8Array | null} */
+    publicKey: null,
+    /** @type {Uint8Array | null} */
+    keyHash: null,
+    warned: false
+  }
 });
 
-// parker2991.skibot/src/settings.js
+// parker2991.skidbot/src/settings.js
 var getStringSetting = (key, fallback) => {
   const value = state?.settings?.[key];
   if (value === void 0 || value === null || value === "") return fallback;
@@ -113,7 +372,7 @@ var getNumberSetting = (key, fallback, min, max) => {
 var getCommandPrefix = () => getStringSetting("commandPrefix", DEFAULT_COMMAND_PREFIX);
 var getCommandInterval = () => getNumberSetting("commandInterval", 100, 0, 5e3);
 
-// parker2991.skibot/src/output.js
+// parker2991.skidbot/src/output.js
 var getBot = () => {
   const bot = globalThis.bot;
   return bot && typeof bot === "object" ? bot : null;
@@ -148,7 +407,7 @@ var printChat = (message) => {
       bot?._client?.emit("chat", { message: formattedMessage, position: 0, sender: "minecraft:chat" });
     }
   } catch (error) {
-    console.log("[skibot]", typeof payload === "string" ? payload : JSON.stringify(payload));
+    console.log("[skidbot]", typeof payload === "string" ? payload : JSON.stringify(payload));
   }
 };
 var printError = (message) => printChat({ text: message, color: "red" });
@@ -159,7 +418,7 @@ var sendMessage = (message) => {
     state.originalChat.call(bot, message);
     return true;
   } catch (error) {
-    console.warn("[skibot] failed to send chat", error);
+    console.warn("[skidbot] failed to send chat", error);
     return false;
   }
 };
@@ -197,7 +456,7 @@ var drainCommandQueue = () => {
     try {
       state.originalChat?.call(getBot(), `/${command}`);
     } catch (error) {
-      console.warn("[skibot] failed to send command", command, error);
+      console.warn("[skidbot] failed to send command", command, error);
     }
   }
 };
@@ -207,7 +466,144 @@ var chatSend = (message) => {
   return sendMessage(message);
 };
 
-// parker2991.skibot/src/commandCore.js
+// parker2991.skidbot/src/messaging.js
+var EXTRAS_MESSAGE_CHANNEL = "extras:message";
+var ATTESTATION_CHANNEL = "chat-attestation/v1:stream";
+var END_OF_NAME_MASK = 128;
+var encodeChannelName = (name) => {
+  const bytes = Buffer.alloc(name.length);
+  for (let index = 0; index < name.length; index++) bytes[index] = name.charCodeAt(index) & 127;
+  bytes[name.length - 1] |= END_OF_NAME_MASK;
+  return bytes;
+};
+var sendMessagingPayload = (channelName, data) => {
+  const bot = getBot();
+  const client = bot?._client;
+  if (!client || typeof client.write !== "function") return false;
+  if (typeof Buffer === "undefined") return false;
+  if (channelName.length === 0 || channelName.length > 255) return false;
+  for (let index = 0; index < channelName.length; index++) {
+    if (channelName.charCodeAt(index) > 126) return false;
+  }
+  try {
+    const packet = Buffer.concat([encodeChannelName(channelName), Buffer.from(data)]);
+    client.write("custom_payload", { channel: EXTRAS_MESSAGE_CHANNEL, data: packet });
+    return true;
+  } catch (error) {
+    console.warn("[skidbot] could not send a messaging payload", error);
+    return false;
+  }
+};
+
+// parker2991.skidbot/src/attestation.js
+var encoder = new TextEncoder();
+var ATTESTATION_SEED_KEY = "chipmunkmod:attestation-seed";
+var ATTESTATION_PERIOD_MS = 1e4;
+var parseAttestationKey = (value) => {
+  const cleaned = String(value).replace(/-----[^-]+-----/g, "").replace(/\s+/g, "");
+  let bytes;
+  try {
+    bytes = base64ToBytes(cleaned);
+  } catch (error) {
+    throw new Error("The key is not valid base64");
+  }
+  if (bytes.length === 32) return bytes;
+  if (bytes.length === 48 && bytes[0] === 48 && bytes[1] === 46) return bytes.slice(-32);
+  throw new Error("Expected a 32-byte seed or an Ed25519 PKCS#8 private key");
+};
+var getAttestation = async () => {
+  if (state.attestation.ready) return state.attestation;
+  if (!globalThis.crypto?.subtle) throw new Error("WebCrypto is not available, chat attestation is off");
+  const stored = storageGet(ATTESTATION_SEED_KEY);
+  let seed;
+  if (stored) {
+    seed = base64ToBytes(stored);
+  } else {
+    seed = globalThis.crypto.getRandomValues(new Uint8Array(32));
+    storageSet(ATTESTATION_SEED_KEY, bytesToBase64(seed));
+  }
+  if (seed.length !== 32) throw new Error("The stored attestation key is not a 32-byte Ed25519 seed");
+  const publicKey = await ed25519PublicKey(seed);
+  state.attestation = {
+    ready: true,
+    seed,
+    publicKey,
+    keyHash: sha3_224(publicKey).slice(0, 16)
+  };
+  return state.attestation;
+};
+var buildAttestationPayload = async (content) => {
+  const attestation = await getAttestation();
+  const messageBytes = encoder.encode(content);
+  const nonce = globalThis.crypto.getRandomValues(new Uint8Array(2));
+  const expiry = bigIntToBytesBE(BigInt(Date.now() + ATTESTATION_PERIOD_MS), 8);
+  const signature = await ed25519Sign(attestation.seed, concatBytes(nonce, expiry, messageBytes));
+  const payload = concatBytes(
+    new Uint8Array([0]),
+    // not compressed
+    signature,
+    attestation.keyHash,
+    nonce,
+    expiry
+  );
+  return { payload, contentHash: sha3_224(messageBytes).slice(0, 16) };
+};
+var warnAttestationOnce = (message) => {
+  if (state.attestation.warned) return;
+  state.attestation.warned = true;
+  printError(message);
+};
+var sendAttestedChat = async (message) => {
+  if (!sendMessagingAvailable()) {
+    warnAttestationOnce("Chat attestation needs the server to run the extras messaging plugin; sending it unattested.");
+    return false;
+  }
+  let attesting;
+  try {
+    attesting = await buildAttestationPayload(message);
+  } catch (error) {
+    warnAttestationOnce(`Chat attestation failed: ${error?.message ?? error}`);
+    return false;
+  }
+  if (!sendMessagingPayload(ATTESTATION_CHANNEL, concatBytes(attesting.contentHash, attesting.payload))) {
+    warnAttestationOnce("Chat attestation could not be sent; sending the message unattested.");
+    return false;
+  }
+  return true;
+};
+var sendMessagingAvailable = () => {
+  const bot = globalThis.bot;
+  return Boolean(bot && typeof bot._client?.write === "function");
+};
+var stripAttestationText = (text) => {
+  const match = /\$\$([\s\S]*?)\$\$([\s\S]*)$/.exec(text);
+  if (!match) return text;
+  return match[1] || "[attested message]";
+};
+var stripAttestationNode = (node) => {
+  if (Array.isArray(node)) {
+    for (const child of node) stripAttestationNode(child);
+    return;
+  }
+  if (!node || typeof node !== "object") return;
+  if (typeof node.text === "string") node.text = stripAttestationText(node.text);
+  if (Array.isArray(node.extra)) stripAttestationNode(node.extra);
+  if (Array.isArray(node.with)) stripAttestationNode(node.with);
+  if (node.json && node.json !== node && typeof node.json === "object") stripAttestationNode(node.json);
+};
+var stripAttestationFromMessage = (jsonMsg) => {
+  try {
+    if (!jsonMsg || typeof jsonMsg !== "object") return;
+    const signed = String(jsonMsg.toString?.() ?? "");
+    const unsigned = String(jsonMsg.unsigned?.toString?.() ?? "");
+    if (!signed.includes("$$") && !unsigned.includes("$$")) return;
+    stripAttestationNode(jsonMsg);
+    stripAttestationNode(jsonMsg.unsigned);
+  } catch (error) {
+  }
+};
+
+// parker2991.skidbot/src/commandCore.js
 var CLEAR_DELAY_MS = 150;
 var coreIsKaboom = () => {
   const commands = state.serverCommands;
@@ -312,7 +708,7 @@ var coreRun = (command) => {
   try {
     writeCommandBlock(position, text, MODE_AUTO, FLAG_AUTOMATIC);
   } catch (error) {
-    console.warn("[skibot] could not write the command block", error);
+    console.warn("[skidbot] could not write the command block", error);
     return false;
   }
   if (!coreIsKaboom()) {
@@ -356,7 +752,7 @@ var corePrintError = () => {
   if (state.core.lastError) printError(`Core: ${state.core.lastError}`);
 };
 
-// parker2991.skibot/src/chat.js
+// parker2991.skidbot/src/chat.js
 var tellraw = (selector, component) => {
   const prefix = coreIsKaboom() ? "minecraft:tellraw" : "tellraw";
   const text = `${prefix} ${selector} ${JSON.stringify(component)}`;
@@ -364,7 +760,7 @@ var tellraw = (selector, component) => {
   return sendCommand(text);
 };
 
-// parker2991.skibot/src/suggestions.js
+// parker2991.skidbot/src/suggestions.js
 var BOT_SELECTOR_ID = "chomens_bot_selector";
 var REQUEST_SUGGESTIONS_ID = "chomens_bot_request_command_suggestion";
 var REQUEST_RETRY_MS = 5e3;
@@ -505,7 +901,7 @@ var printSuggestionsStatus = () => {
   });
 };
 
-// parker2991.skibot/src/chatFilter.js
+// parker2991.skidbot/src/chatFilter.js
 var SECTION_SIGN = /§./g;
 var componentText = (component) => {
   if (component === null || component === void 0) return "";
@@ -548,7 +944,7 @@ var installMessageFilter = (bot) => {
   const original = bot.emit;
   const wrapped = function(event, ...args) {
     if (event !== "message") return original.apply(this, [event, ...args]);
-    original.call(this, "skibot:message", ...args);
+    original.call(this, "skidbot:message", ...args);
     if (shouldHideMessage(args[0])) return false;
     return original.apply(this, [event, ...args]);
   };
@@ -564,7 +960,7 @@ var uninstallMessageFilter = (bot) => {
   state.chatFilter = null;
 };
 
-// parker2991.skibot/src/commands/registry.js
+// parker2991.skidbot/src/commands/registry.js
 var registerCommand = (name, usage, description, run2) => {
   state.commands.set(name, { usage, description, run: run2 });
 };
@@ -584,7 +980,7 @@ var runClientCommand = (input) => {
   }
 };
 
-// parker2991.skibot/src/timers.js
+// parker2991.skidbot/src/timers.js
 var addTimer = (timer, track = true) => {
   if (track) state.timers.add(timer);
   return timer;
@@ -596,7 +992,7 @@ var clearTimers = () => {
   state.commandTimer = null;
 };
 
-// parker2991.skibot/src/loops.js
+// parker2991.skidbot/src/loops.js
 var addLoop = (command, interval) => {
   const text = command.replace(/^\//, "");
   const id = state.loops.length;
@@ -620,7 +1016,7 @@ var clearLoops = () => {
   state.loops = [];
 };
 
-// parker2991.skibot/src/serverCommands.js
+// parker2991.skidbot/src/serverCommands.js
 var handleDeclareCommands = (packet) => {
   try {
     const nodes = packet?.nodes;
@@ -634,11 +1030,11 @@ var handleDeclareCommands = (packet) => {
     }
     state.serverCommands = names;
   } catch (error) {
-    console.warn("[skibot] could not read the server command tree", error);
+    console.warn("[skidbot] could not read the server command tree", error);
   }
 };
 
-// parker2991.skibot/src/selfCare.js
+// parker2991.skidbot/src/selfCare.js
 var ACTION_COOLDOWN_MS = 1e4;
 var MODULE_SETTINGS = {
   op: "selfCareOp",
@@ -760,7 +1156,7 @@ var selfCareCleanup = () => {
   state.gameMode = null;
 };
 
-// parker2991.skibot/src/bot.js
+// parker2991.skidbot/src/bot.js
 var addBotListener = (bot, event, handler) => {
   if (typeof bot.on !== "function") return;
   bot.on(event, handler);
@@ -774,6 +1170,7 @@ var messageText = (message) => {
   }
 };
 var onChatMessage = (message) => {
+  stripAttestationFromMessage(message);
   trackSelfCareMessage(messageText(message));
   handleSuggestionsMessage(message);
   trackGameMode(getBot());
@@ -813,6 +1210,11 @@ var patchedChat = function(message, ...args) {
     runClientCommand(message.slice(prefix.length));
     return;
   }
+  if (getBoolSetting("chatAttestation", false) && !message.startsWith("/")) {
+    const bot = this;
+    void sendAttestedChat(message).catch((error) => console.warn("[skidbot] chat attestation failed", error)).finally(() => state.originalChat?.apply(bot, [message, ...args]));
+    return;
+  }
   return state.originalChat.apply(this, [message, ...args]);
 };
 var detachFromBot = () => {
@@ -820,7 +1222,7 @@ var detachFromBot = () => {
     try {
       bot2.removeListener?.(event, handler);
     } catch (error) {
-      console.warn("[skibot] could not remove listener", event, error);
+      console.warn("[skidbot] could not remove listener", event, error);
     }
   }
   state.listeners = [];
@@ -828,7 +1230,7 @@ var detachFromBot = () => {
     try {
       client.removeListener?.(event, handler);
     } catch (error) {
-      console.warn("[skibot] could not remove client listener", event, error);
+      console.warn("[skidbot] could not remove client listener", event, error);
     }
   }
   state.clientListeners = [];
@@ -847,7 +1249,7 @@ var attachToBot = (bot) => {
   state.originalChat = bot.chat;
   bot.chat = patchedChat;
   installMessageFilter(bot);
-  addBotListener(bot, "skibot:message", onChatMessage);
+  addBotListener(bot, "skidbot:message", onChatMessage);
   addBotListener(bot, "actionBar", handleActionBar);
   addBotListener(bot, "playerJoined", onPlayerSeen);
   addBotListener(bot, "playerUpdated", onPlayerSeen);
@@ -874,17 +1276,68 @@ var attachToBot = (bot) => {
   selfCareTick();
 };
 
-// parker2991.skibot/src/commands/cloop.js
-var USAGE = "c.cloop add <interval ms> <command> | remove <id> | clear | list";
+// parker2991.skidbot/src/commands/attest.js
+var USAGE = "c.attest [status|enable|disable|key <base64>|reset]";
+var resetKey = () => {
+  state.attestation = { ready: false, seed: null, publicKey: null, keyHash: null, warned: false };
+};
+var registerAttestCommand = () => {
+  registerCommand("attest", USAGE, "Sign your chat like chat-attestation does", async (raw) => {
+    const [subcommand, ...rest] = raw.trim().split(/\s+/);
+    switch ((subcommand || "status").toLowerCase()) {
+      case "status": {
+        const enabled = getBoolSetting("chatAttestation", false);
+        const attestation = await getAttestation();
+        printChat(`Chat attestation is ${enabled ? "on" : "off"}`);
+        printChat({
+          text: "Delivery: extras:message over chat-attestation/v1:stream (chat text stays as typed)",
+          color: "gray"
+        });
+        printChat({ text: `Public key: ${bytesToBase64(attestation.publicKey)}`, color: "gray" });
+        printChat({ text: "Publish it in a key manifest (key_to_claims) so other clients can verify you.", color: "gray" });
+        return;
+      }
+      case "enable":
+        state.settings.chatAttestation = true;
+        return printChat("Chat attestation is now on");
+      case "disable":
+        state.settings.chatAttestation = false;
+        return printChat("Chat attestation is now off");
+      case "key": {
+        const value = rest.join(" ").trim();
+        if (!value) return printError(`Usage: ${USAGE} \u2014 key <base64 seed or PKCS#8 private key>`);
+        const seed = parseAttestationKey(value);
+        storageSet(ATTESTATION_SEED_KEY, bytesToBase64(seed));
+        resetKey();
+        const attestation = await getAttestation();
+        state.settings.chatAttestation = true;
+        return printChat({ text: `Imported attestation key. Public key: ${bytesToBase64(attestation.publicKey)}`, color: "green" });
+      }
+      case "reset": {
+        if (!storageGet(ATTESTATION_SEED_KEY)) return printChat("There is no attestation key stored yet");
+        const seed = globalThis.crypto.getRandomValues(new Uint8Array(32));
+        storageSet(ATTESTATION_SEED_KEY, bytesToBase64(seed));
+        resetKey();
+        const attestation = await getAttestation();
+        return printChat({ text: `Generated a new attestation key: ${bytesToBase64(attestation.publicKey)}`, color: "green" });
+      }
+      default:
+        return printError(`Usage: ${USAGE}`);
+    }
+  });
+};
+
+// parker2991.skidbot/src/commands/cloop.js
+var USAGE2 = "c.cloop add <interval ms> <command> | remove <id> | clear | list";
 var registerCloopCommand = () => {
-  registerCommand("cloop", USAGE, "Loop a command through the command core", (raw) => {
+  registerCommand("cloop", USAGE2, "Loop a command through the command core", (raw) => {
     const [subcommand, ...rest] = raw.trim().split(/\s+/);
     switch ((subcommand ?? "list").toLowerCase()) {
       case "add": {
         const interval = Number.parseInt(rest.shift() ?? "", 10);
         const command = rest.join(" ");
         if (!Number.isFinite(interval) || interval <= 0 || !command) {
-          return printError(`Usage: ${USAGE}`);
+          return printError(`Usage: ${USAGE2}`);
         }
         const clamped = Math.min(Math.max(interval, 50), 36e5);
         const id = addLoop(command.replace(/^\//, ""), clamped);
@@ -910,12 +1363,12 @@ var registerCloopCommand = () => {
         return;
       }
       default:
-        return printError(`Usage: ${USAGE}`);
+        return printError(`Usage: ${USAGE2}`);
     }
   });
 };
 
-// parker2991.skibot/src/commands/core.js
+// parker2991.skidbot/src/commands/core.js
 var registerCoreCommand = () => {
   registerCommand("core", "c.core <command>", "Run a command through the command core", (raw) => {
     const command = raw.trim();
@@ -933,7 +1386,7 @@ var registerCoreCommand = () => {
   });
 };
 
-// parker2991.skibot/src/commands/echo.js
+// parker2991.skidbot/src/commands/echo.js
 var registerEchoCommand = () => {
   registerCommand("echo", "c.echo <message>", "Send a message, or a command when it starts with /", (raw) => {
     const message = raw.trim();
@@ -941,7 +1394,7 @@ var registerEchoCommand = () => {
   });
 };
 
-// parker2991.skibot/src/commands/help.js
+// parker2991.skidbot/src/commands/help.js
 var registerHelpCommand = () => {
   registerCommand("help", "c.help [command]", "List the SkiBot client commands", (raw) => {
     const prefix = getCommandPrefix();
@@ -958,7 +1411,7 @@ var registerHelpCommand = () => {
   });
 };
 
-// parker2991.skibot/src/commands/prefix.js
+// parker2991.skidbot/src/commands/prefix.js
 var registerPrefixCommand = () => {
   registerCommand("prefix", "c.prefix <newPrefix>", "Change the client command prefix", (raw) => {
     const prefix = raw.trim();
@@ -968,7 +1421,7 @@ var registerPrefixCommand = () => {
   });
 };
 
-// parker2991.skibot/src/commands/rc.js
+// parker2991.skidbot/src/commands/rc.js
 var registerRcCommand = () => {
   registerCommand("rc", "c.rc", "Refill the command core area", () => {
     const position = getBot()?.entity?.position;
@@ -978,7 +1431,7 @@ var registerRcCommand = () => {
   });
 };
 
-// parker2991.skibot/src/commands/reconnect.js
+// parker2991.skidbot/src/commands/reconnect.js
 var registerReconnectCommand = () => {
   registerCommand("reconnect", "c.reconnect", "Disconnect; MCraft reconnects with its own setting", () => {
     const bot = getBot();
@@ -988,7 +1441,7 @@ var registerReconnectCommand = () => {
   });
 };
 
-// parker2991.skibot/src/commands/selfcare.js
+// parker2991.skidbot/src/commands/selfcare.js
 var registerSelfcareCommand = () => {
   registerCommand(
     "selfcare",
@@ -1006,7 +1459,7 @@ var registerSelfcareCommand = () => {
   );
 };
 
-// parker2991.skibot/src/commands/suggestions.js
+// parker2991.skidbot/src/commands/suggestions.js
 var registerSuggestionsCommand = () => {
   registerCommand("suggestions", "c.suggestions [status|request]", "ChomeNS bot command list", (raw) => {
     const [subcommand] = raw.trim().split(/\s+/);
@@ -1018,13 +1471,13 @@ var registerSuggestionsCommand = () => {
   });
 };
 
-// parker2991.skibot/src/validation.js
-var encoder = new TextEncoder();
+// parker2991.skidbot/src/validation.js
+var encoder2 = new TextEncoder();
 var toHex = (bytes) => Array.from(bytes, (byte) => byte.toString(16).padStart(2, "0")).join("");
 var sha256 = async (text) => {
   const subtle = globalThis.crypto?.subtle;
   if (!subtle) throw new Error("SHA-256 is unavailable in this browser context");
-  const digest = await subtle.digest("SHA-256", encoder.encode(text));
+  const digest = await subtle.digest("SHA-256", encoder2.encode(text));
   return toHex(new Uint8Array(digest));
 };
 var getUuid = () => {
@@ -1064,7 +1517,7 @@ var VALIDATION_SCHEMES = {
   nitoribot: validateNitoribot
 };
 
-// parker2991.skibot/src/commands/validate.js
+// parker2991.skidbot/src/commands/validate.js
 var registerValidateCommand = () => {
   registerCommand("validate", "c.validate <chomens|nitoribot> <command>", "Send a hash-signed bot command", (raw) => {
     const [schemeName, ...rest] = raw.trim().split(/\s+/);
@@ -1075,10 +1528,11 @@ var registerValidateCommand = () => {
   });
 };
 
-// parker2991.skibot/src/commands/index.js
+// parker2991.skidbot/src/commands/index.js
 var registerCommands = () => {
   registerHelpCommand();
   registerPrefixCommand();
+  registerAttestCommand();
   registerEchoCommand();
   registerCloopCommand();
   registerCoreCommand();
@@ -1089,9 +1543,9 @@ var registerCommands = () => {
   registerSuggestionsCommand();
 };
 
-// parker2991.skibot/src/main.js
-function skibot(mod, context) {
-  if (state) skibotDeactivate();
+// parker2991.skidbot/src/main.js
+function skidbot(mod, context) {
+  if (state) skidbotDeactivate();
   setState(createState());
   state.mod = mod;
   state.settings = context?.settings ?? {};
@@ -1111,15 +1565,15 @@ function skibot(mod, context) {
     state.lifecycleListeners.push({ customEvents, event: "gameLoaded", handler: onGameLoaded });
   }
   tryAttach();
-  console.log("[skibot] loaded");
+  console.log("[skidbot] loaded");
 }
-function skibotDeactivate() {
+function skidbotDeactivate() {
   if (!state) return;
   state.finished = true;
   try {
     coreStop();
   } catch (error) {
-    console.warn("[skibot] core cleanup failed", error);
+    console.warn("[skidbot] core cleanup failed", error);
   }
   clearLoops();
   clearTimers();
@@ -1127,7 +1581,7 @@ function skibotDeactivate() {
     try {
       customEvents.removeListener?.(event, handler);
     } catch (error) {
-      console.warn("[skibot] could not remove lifecycle listener", event, error);
+      console.warn("[skidbot] could not remove lifecycle listener", event, error);
     }
   }
   state.lifecycleListeners = [];
@@ -1136,7 +1590,7 @@ function skibotDeactivate() {
   setState(null);
 }
 export {
-  skibotDeactivate as deactivate,
-  skibot as default,
-  skibotDeactivate
+  skidbotDeactivate as deactivate,
+  skidbot as default,
+  skidbotDeactivate
 };

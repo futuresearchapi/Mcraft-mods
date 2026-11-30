@@ -39,10 +39,10 @@ const defaultCommands = ['.help', '.help cloop', '.prefix !', '!prefix .', '.say
 
 // Each mod has its own prefix (SkiBot keeps its `c.` console prefix).
 const commandSets = {
-  'parker2991.skibot': ['c.help', 'c.help cloop', 'c.prefix c.', 'c.echo hello', 'c.cloop add 5000 say hi', 'c.cloop list',
+  'parker2991.skidbot': ['c.help', 'c.help cloop', 'c.prefix c.', 'c.echo hello', 'c.cloop add 5000 say hi', 'c.cloop list',
     'c.cloop remove 0', 'c.cloop clear', 'c.selfcare op false', 'c.selfcare gamemode true', 'c.selfcare nope',
     'c.core', 'c.core say hi', 'c.rc', 'c.validate chomens say hi', 'c.validate nitoribot', 'c.suggestions status',
-    'c.nonexistent', 'c.prefix c.'],
+    'c.attest status', 'c.attest enable', 'c.attest disable', 'c.nonexistent', 'c.prefix c.'],
 }
 
 let failed = false

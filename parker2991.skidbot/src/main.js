@@ -1,6 +1,6 @@
 //@ts-check
 /**
- * SkiBot for MCraft
+ * SkidBot for MCraft
  *
  * Browser-client port of SkiBot (https://code.chipmunk.land/Parker2991/SkiBot),
  * Parker2991's Minecraft Java client bot for kaboom.pw.
@@ -18,12 +18,12 @@
  *  - command loops through the core
  *  - bot validation (chomens, nitoribot)
  *  - ChomeNS bot command suggestions and Tab completion
+ *  - chat attestation (chat-attestation's Ed25519 signatures), self-contained
  *  - the chat lines SkiBot hides (command block confirmations, suggestion reply)
  *
  * Not ported (see README.md)
  *  - the proxy list, the YAML config and the console: MCraft owns the
  *    connection and the settings panel replaces SkiBot's config file
- *  - chat attestation: the ChipmunkMod package in this repository implements it
  *  - `itemRefill`: the core refills with SkiBot's `/fill` path instead
  */
 
@@ -43,8 +43,8 @@ import { clearTimers } from './timers.js'
  * @param {any} mod
  * @param {{ settings?: Record<string, any> }} [context]
  */
-export default function skibot (mod, context) {
-  if (state) skibotDeactivate()
+export default function skidbot (mod, context) {
+  if (state) skidbotDeactivate()
 
   setState(createState())
   state.mod = mod
@@ -69,16 +69,16 @@ export default function skibot (mod, context) {
   }
 
   tryAttach()
-  console.log('[skibot] loaded')
+  console.log('[skidbot] loaded')
 }
 
-export function skibotDeactivate () {
+export function skidbotDeactivate () {
   if (!state) return
   state.finished = true
   try {
     coreStop()
   } catch (error) {
-    console.warn('[skibot] core cleanup failed', error)
+    console.warn('[skidbot] core cleanup failed', error)
   }
   clearLoops()
   clearTimers()
@@ -86,7 +86,7 @@ export function skibotDeactivate () {
     try {
       customEvents.removeListener?.(event, handler)
     } catch (error) {
-      console.warn('[skibot] could not remove lifecycle listener', event, error)
+      console.warn('[skidbot] could not remove lifecycle listener', event, error)
     }
   }
   state.lifecycleListeners = []
@@ -96,4 +96,4 @@ export function skibotDeactivate () {
 }
 
 // MCraft calls `module.deactivate()` on the module namespace when a mod is disabled.
-export { skibotDeactivate as deactivate }
+export { skidbotDeactivate as deactivate }

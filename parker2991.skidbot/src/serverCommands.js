@@ -25,6 +25,6 @@ export const handleDeclareCommands = (packet) => {
     }
     state.serverCommands = names
   } catch (error) {
-    console.warn('[skibot] could not read the server command tree', error)
+    console.warn('[skidbot] could not read the server command tree', error)
   }
 }

@@ -51,7 +51,7 @@ export const printChat = (message) => {
       bot?._client?.emit('chat', { message: formattedMessage, position: 0, sender: 'minecraft:chat' })
     }
   } catch (error) {
-    console.log('[skibot]', typeof payload === 'string' ? payload : JSON.stringify(payload))
+    console.log('[skidbot]', typeof payload === 'string' ? payload : JSON.stringify(payload))
   }
 }
 
@@ -65,7 +65,7 @@ export const sendMessage = (message) => {
     state.originalChat.call(bot, message)
     return true
   } catch (error) {
-    console.warn('[skibot] failed to send chat', error)
+    console.warn('[skidbot] failed to send chat', error)
     return false
   }
 }
@@ -110,7 +110,7 @@ const drainCommandQueue = () => {
     try {
       state.originalChat?.call(getBot(), `/${command}`)
     } catch (error) {
-      console.warn('[skibot] failed to send command', command, error)
+      console.warn('[skidbot] failed to send command', command, error)
     }
   }
 }

@@ -1,4 +1,5 @@
 //@ts-check
+import { registerAttestCommand } from './attest.js'
 import { registerCloopCommand } from './cloop.js'
 import { registerCoreCommand } from './core.js'
 import { registerEchoCommand } from './echo.js'
@@ -14,6 +15,7 @@ import { registerValidateCommand } from './validate.js'
 export const registerCommands = () => {
   registerHelpCommand()
   registerPrefixCommand()
+  registerAttestCommand()
   registerEchoCommand()
   registerCloopCommand()
   registerCoreCommand()

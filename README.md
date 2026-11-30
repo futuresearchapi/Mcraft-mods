@@ -7,7 +7,7 @@ browser:
 * [ChipmunkMod](https://code.chipmunk.land/ChomeNS/chipmunkmod) — the Fabric client mod used on
   chipmunk.land / Kaboom servers;
 * [SkiBot](https://code.chipmunk.land/Parker2991/SkiBot) — Parker2991's Java client bot for
-  kaboom.pw.
+  kaboom.pw, ported as **SkidBot**.
 
 Layout follows the [mcraft-client-mods](https://github.com/zardoy/mcraft-client-mods) template:
 one folder per package, `mainUnstable.js` inside it, and an `mcraft-repo.json` manifest.
@@ -16,7 +16,7 @@ one folder per package, `mainUnstable.js` inside it, and an `mcraft-repo.json` m
 mcraft-repo.json
 chipmunk.chipmunkmod/
   mainUnstable.js
-parker2991.skibot/
+parker2991.skidbot/
   mainUnstable.js
 ```
 
@@ -24,7 +24,7 @@ parker2991.skibot/
 
 1. Open MCraft, go to the **Mods** page.
 2. **Add repository** and enter `futuresearchapi/Mcraft-mods`.
-3. Install and enable **ChipmunkMod**, **SkiBot**, or both.
+3. Install and enable **ChipmunkMod**, **SkidBot**, or both.
 
 Both mods activate on every server you join. Their settings (prefix, chat format, self care toggles,
 attestation, bot keys) appear in the mod's settings panel and are stored with the other MCraft
@@ -78,15 +78,16 @@ command notes when an online-mode UUID differs from it. The MD5 that offline UUI
 
 Type `..anything` to send a message that literally starts with the prefix.
 
-## SkiBot
+## SkidBot
 
-The `parker2991.skibot` package is a port of [SkiBot](https://code.chipmunk.land/Parker2991/SkiBot).
-Its console commands become chat commands behind SkiBot's own `c.` prefix (configurable), and its
-settings panel replaces `config.yml`.
+The `parker2991.skidbot` package is a port of [SkiBot](https://code.chipmunk.land/Parker2991/SkiBot),
+usable on its own: it needs neither ChipmunkMod nor anything outside MCraft. Its console commands
+become chat commands behind SkiBot's own `c.` prefix (configurable), and its settings panel replaces
+`config.yml`.
 
 | Command | Description |
 | --- | --- |
-| `c.help [command]` | List the SkiBot commands |
+| `c.help [command]` | List the SkidBot commands |
 | `c.prefix <newPrefix>` | Change the command prefix |
 | `c.echo <message>` | Send a message, or a command when it starts with `/` |
 | `c.cloop add <interval ms> <command>` / `remove <id>` / `clear` / `list` | Loop a command through the core |
@@ -96,6 +97,7 @@ settings panel replaces `config.yml`.
 | `c.selfcare <module> [true\|false]` | Toggle a self care module (`c.selfcare <module>` toggles it) |
 | `c.validate chomens\|nitoribot <command>` | Send a hash-signed bot command |
 | `c.suggestions [status\|request]` | The ChomeNS bot's command list |
+| `c.attest [status\|enable\|disable\|key <base64>\|reset]` | Chat attestation (see below) |
 
 **Self care** is `SelfcareModule`: once a second it re-applies the first thing the server forgot, in
 SkiBot's order — op, gamemode, mute, CommandSpy, username, prefix, nickname, god — using the same
@@ -130,9 +132,25 @@ the port wraps `bot.tabComplete` — completions happen on Tab, not live while t
 The mod also hides the lines SkiBot's `ChatModule` swallows: the command block's `Command set: …`
 confirmation, the not-allowed and undelivered replies, and the bot's suggestion reply.
 
+**Chat attestation** is the same port of [chat-attestation](https://code.chipmunk.land/opt/chat-attestation)
+that the ChipmunkMod package carries, copied here so SkidBot works alone: Ed25519 and SHA3-224 in
+plain JS (WebCrypto has neither), the payload delivered over messaging-lib's transport (one
+`extras:message` plugin message carrying `chat-attestation/v1:stream`, the content hash, signature,
+key hash, nonce and a 10-second expiry), and the chat line left exactly as typed. `c.attest status`
+prints your public key, `c.attest key <base64>` imports an existing seed or PKCS#8 private key,
+`c.attest reset` makes a new one, and `c.attest enable|disable` toggles signing (the *Chat
+attestation* setting does the same). The seed lives in `localStorage` under
+`chipmunkmod:attestation-seed`, the same key ChipmunkMod uses, so the identity you already published
+stays yours whichever of the two you install; **enable attestation in only one of them**, or a
+message would carry two signatures.
+
+Both ports share chat-attestation's limits: the server has to run the extras messaging plugin (the
+transport messaging-lib uses on Kaboom servers), messages are always sent uncompressed, and there is
+no verification of incoming attested messages — only the best-effort removal of the `$$…$$<payload>`
+wrapper from lines other clients send.
+
 Not ported: the proxy list and the polling console (MCraft owns the connection and ships a settings
-panel), `itemRefill`, and chat attestation — the ChipmunkMod package here already implements
-attestation, and two copies would sign and strip the same messages twice.
+panel) and `itemRefill`.
 
 ## Chat attestation
 

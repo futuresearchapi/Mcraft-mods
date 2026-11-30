@@ -147,10 +147,10 @@
             }
         },
         {
-            "name": "parker2991.skibot",
+            "name": "parker2991.skidbot",
             "version": "0.1.0",
             "scriptMainUnstable": true,
-            "description": "SkiBot for MCraft: self care, command core, command loops, bot validation and bot command suggestions",
+            "description": "SkidBot for MCraft: self care, command core, command loops, bot validation, chat attestation and bot command suggestions",
             "author": "futuresearchapi",
             "settings": {
                 "commandPrefix": {
@@ -170,6 +170,12 @@
                     "type": "toggle",
                     "default": true,
                     "hint": "Run long commands through a 16x1x16 command block area on your chunk (creative + op), like SkiBot's CommandCoreModule"
+                },
+                "chatAttestation": {
+                    "label": "Chat attestation",
+                    "type": "toggle",
+                    "default": false,
+                    "hint": "Sign your chat with chat-attestation over the server's extras messaging plugin. This mod does it itself, so it does not need ChipmunkMod; enable it in only one mod if you run both. Toggle in game with c.attest enable"
                 },
                 "selfCareOp": {
                     "label": "Self care: op",

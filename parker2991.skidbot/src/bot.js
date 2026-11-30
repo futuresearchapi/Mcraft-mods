@@ -1,4 +1,5 @@
 //@ts-check
+import { sendAttestedChat, stripAttestationFromMessage } from './attestation.js'
 import { installMessageFilter, uninstallMessageFilter } from './chatFilter.js'
 import { coreInit, coreMove, coreStop } from './commandCore.js'
 import { runClientCommand } from './commands/registry.js'
@@ -49,6 +50,7 @@ const messageText = (message) => {
 /** `ChatModule` + the self care modules watch the server's own lines. */
 /** @param {any} message */
 const onChatMessage = (message) => {
+  stripAttestationFromMessage(message)
   trackSelfCareMessage(messageText(message))
   handleSuggestionsMessage(message)
   trackGameMode(getBot())
@@ -97,6 +99,16 @@ const patchedChat = function (message, ...args) {
     return
   }
 
+  // The attestation rides on the server's plugin messaging, so the chat line
+  // stays the message itself and receivers find the payload by its hash.
+  if (getBoolSetting('chatAttestation', false) && !message.startsWith('/')) {
+    const bot = this
+    void sendAttestedChat(message)
+      .catch(error => console.warn('[skidbot] chat attestation failed', error))
+      .finally(() => state.originalChat?.apply(bot, [message, ...args]))
+    return
+  }
+
   return state.originalChat.apply(this, [message, ...args])
 }
 
@@ -105,7 +117,7 @@ export const detachFromBot = () => {
     try {
       bot.removeListener?.(event, handler)
     } catch (error) {
-      console.warn('[skibot] could not remove listener', event, error)
+      console.warn('[skidbot] could not remove listener', event, error)
     }
   }
   state.listeners = []
@@ -114,7 +126,7 @@ export const detachFromBot = () => {
     try {
       client.removeListener?.(event, handler)
     } catch (error) {
-      console.warn('[skibot] could not remove client listener', event, error)
+      console.warn('[skidbot] could not remove client listener', event, error)
     }
   }
   state.clientListeners = []
@@ -140,7 +152,7 @@ export const attachToBot = (bot) => {
   // Command block confirmations and the bot's suggestion reply stay out of chat.
   installMessageFilter(bot)
 
-  addBotListener(bot, 'skibot:message', onChatMessage)
+  addBotListener(bot, 'skidbot:message', onChatMessage)
   addBotListener(bot, 'actionBar', handleActionBar)
   addBotListener(bot, 'playerJoined', onPlayerSeen)
   addBotListener(bot, 'playerUpdated', onPlayerSeen)

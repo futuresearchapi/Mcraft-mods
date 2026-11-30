@@ -12,7 +12,7 @@ import { state } from './state.js'
 // suggestion reply, which only exists for the module to parse.
 //
 // MCraft renders every `message` event, so the filter wraps `bot.emit`: the
-// mod's own handler gets the line under `skibot:message`, and hidden lines are
+// mod's own handler gets the line under `skidbot:message`, and hidden lines are
 // not re-emitted to chat.
 // ---------------------------------------------------------------------------
 
@@ -72,7 +72,7 @@ export const installMessageFilter = (bot) => {
   const wrapped = function (event, ...args) {
     if (event !== 'message') return original.apply(this, [event, ...args])
 
-    original.call(this, 'skibot:message', ...args)
+    original.call(this, 'skidbot:message', ...args)
 
     if (shouldHideMessage(args[0])) return false
 
