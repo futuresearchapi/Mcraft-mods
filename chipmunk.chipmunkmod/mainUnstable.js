@@ -1460,6 +1460,44 @@ var ed25519PublicKey = async (seed) => {
   scalarBytes[31] |= 64;
   return edEncodePoint(edMul(ED_G, bytesToBigIntLE(scalarBytes)));
 };
+var ED_SQRT_M1 = 19681161376707505956807079304988542015446066515923890162744021073123829784752n;
+var edDecodePoint = (bytes) => {
+  if (!(bytes instanceof Uint8Array) || bytes.length !== 32) return null;
+  const sign = (bytes[31] & 128) !== 0;
+  const y = bytesToBigIntLE(bytes) & (1n << 255n) - 1n;
+  if (y >= ED_P) return null;
+  const y2 = y * y % ED_P;
+  const numerator = edMod(y2 - 1n);
+  const denominator = edMod(ED_D * y2 % ED_P + 1n);
+  if (denominator === 0n) return null;
+  const v3 = edPow(denominator, 3n);
+  const v7 = edPow(denominator, 7n);
+  let x = edMod(edMod(numerator * v3) * edPow(edMod(numerator * v7), (ED_P - 5n) / 8n));
+  if (edMod(denominator * x % ED_P * x) !== numerator) x = edMod(x * ED_SQRT_M1);
+  if (edMod(denominator * x % ED_P * x) !== numerator) return null;
+  if (x === 0n && sign) return null;
+  if ((x & 1n) !== (sign ? 1n : 0n)) x = edMod(-x);
+  return [x, y, 1n, x * y % ED_P];
+};
+var edBytesEqual = (left, right) => {
+  if (left.length !== right.length) return false;
+  for (let index = 0; index < left.length; index++) if (left[index] !== right[index]) return false;
+  return true;
+};
+var ed25519Verify = async (publicKey, message, signature) => {
+  if (!(publicKey instanceof Uint8Array) || publicKey.length !== 32) return false;
+  if (!(signature instanceof Uint8Array) || signature.length !== 64) return false;
+  const s = bytesToBigIntLE(signature.slice(32));
+  if (s >= ED_N) return false;
+  const encodedR = signature.slice(0, 32);
+  const pointA = edDecodePoint(publicKey);
+  const pointR = edDecodePoint(encodedR);
+  if (!pointA || !pointR) return false;
+  const k = bytesToBigIntLE(await sha512(concatBytes(encodedR, publicKey, message))) % ED_N;
+  const left = edEncodePoint(edMul(ED_G, s));
+  const right = edEncodePoint(edAdd(pointR, edMul(pointA, k)));
+  return edBytesEqual(left, right);
+};
 var ed25519Sign = async (seed, message) => {
   const hash = await sha512(seed);
   const scalarBytes = hash.slice(0, 32);
@@ -1706,6 +1744,395 @@ var stripAttestationFromMessage = (jsonMsg) => {
   } catch (error) {
   }
 };
+
+// chipmunk.chipmunkmod/src/attestationVerify.js
+var MINECRAFT_REGISTER = "minecraft:register";
+var EXTRAS_REGISTER = "extras:register";
+var EXTRAS_UNREGISTER = "extras:unregister";
+var EXTRAS_MESSAGE = "extras:message";
+var EXTRAS_CHANNELS = [EXTRAS_REGISTER, EXTRAS_UNREGISTER, EXTRAS_MESSAGE];
+var DEFAULT_MANIFEST_URL = "https://optmstc.dev/key-manifest-v1.json";
+var MANIFEST_STORAGE_KEY = "chipmunkmod:attestation-manifest";
+var MANIFEST_TTL_MS = 10 * 60 * 1e3;
+var HASH_BYTES = 16;
+var LINE_LIMIT = 800;
+var VERDICT_LIMIT = 80;
+var PENDING_TTL_MS = 60 * 1e3;
+var REPLAY_TTL_MS = 60 * 60 * 1e3;
+var STATUS = {
+  VERIFIED: "verified",
+  UNCLAIMED: "valid-but-unclaimed",
+  UNKNOWN_KEY: "unknown-key",
+  INVALID: "invalid-signature",
+  EXPIRED: "expired",
+  REPLAYED: "replayed"
+};
+var verifier = {
+  enabled: true,
+  started: false,
+  handshaked: false,
+  registered: false,
+  /** @type {any} */
+  client: null,
+  /** @type {any} */
+  listener: null,
+  /** content hash (hex) -> { text, username, at } */
+  lines: /* @__PURE__ */ new Map(),
+  /** content hash (hex) -> { payload, hex, at }, waiting for its chat line */
+  payloads: /* @__PURE__ */ new Map(),
+  /** key hash (hex) -> { raw, claims: Set<string> } */
+  keys: /* @__PURE__ */ new Map(),
+  /** newest first */
+  verdicts: [],
+  /** signature id -> first seen, so a replay is recognised */
+  used: /* @__PURE__ */ new Map(),
+  loading: null,
+  lastLoad: null,
+  stats: {
+    payloads: 0,
+    verified: 0,
+    invalid: 0,
+    unclaimed: 0,
+    unknownKey: 0,
+    expired: 0,
+    replayed: 0,
+    undecodable: 0
+  }
+};
+var encoder2 = new TextEncoder();
+var hexOf = (bytes) => Array.from(bytes, (byte) => byte.toString(16).padStart(2, "0")).join("");
+var hash16 = (bytes) => sha3_224(bytes).slice(0, HASH_BYTES);
+var asBytes = (value) => {
+  if (value instanceof Uint8Array) return new Uint8Array(value.buffer, value.byteOffset, value.byteLength);
+  if (Array.isArray(value)) return new Uint8Array(value);
+  return new Uint8Array(0);
+};
+var asBuffer = (bytes) => typeof Buffer === "undefined" ? bytes : Buffer.from(bytes);
+var encodeString = (value) => {
+  const text = String(value);
+  const bytes = new Uint8Array(text.length);
+  for (let index = 0; index < text.length; index++) bytes[index] = text.charCodeAt(index) & 127;
+  bytes[text.length - 1] |= 128;
+  return bytes;
+};
+var readString = (bytes, offset = 0) => {
+  const read = [];
+  for (let index = offset; index < bytes.length; index++) {
+    const byte = bytes[index];
+    read.push(byte & 127);
+    if (byte & 128) return { value: String.fromCharCode(...read), offset: index + 1 };
+    if (read.length > 255) break;
+  }
+  return null;
+};
+var proxyRegisterData = () => encoder2.encode(EXTRAS_CHANNELS.join("\0"));
+var readUInt64BE = (bytes, offset) => {
+  const view = new DataView(bytes.buffer, bytes.byteOffset + offset, 8);
+  return Number(view.getBigUint64(0, false));
+};
+var parsePayload = (bytes) => {
+  if (bytes.length < 91) return null;
+  let offset = 0;
+  const compressedLength = bytes[offset++];
+  if (compressedLength > 0) {
+    if (offset + compressedLength > bytes.length - 90) return null;
+    return null;
+  }
+  const signature = bytes.slice(offset, offset + 64);
+  offset += 64;
+  const keyHash = bytes.slice(offset, offset + 16);
+  offset += 16;
+  const nonce = bytes.slice(offset, offset + 2);
+  offset += 2;
+  const expiry = readUInt64BE(bytes, offset);
+  if (!Number.isFinite(expiry)) return null;
+  return { message: null, signature, keyHash, nonce, expiry };
+};
+var sendPluginMessage = (channel, data) => {
+  const client = getBot()?._client;
+  if (!client || typeof client.write !== "function") return false;
+  try {
+    client.write("custom_payload", { channel, data: asBuffer(data) });
+    return true;
+  } catch (error) {
+    console.warn("[chipmunkmod] could not send a plugin message", error);
+    return false;
+  }
+};
+var verifierRegister = () => {
+  if (!verifier.enabled || !verifier.handshaked) return false;
+  if (!sendPluginMessage(EXTRAS_REGISTER, encodeString(ATTESTATION_CHANNEL))) return false;
+  verifier.registered = true;
+  return true;
+};
+var verifierHandshake = () => {
+  if (!verifier.enabled || !verifier.started || verifier.handshaked) return false;
+  verifier.handshaked = true;
+  sendPluginMessage(MINECRAFT_REGISTER, proxyRegisterData());
+  verifierRegister();
+  return true;
+};
+var verifierStop = () => {
+  if (verifier.client && verifier.listener) {
+    try {
+      verifier.client.removeListener?.("custom_payload", verifier.listener);
+    } catch (error) {
+      console.warn("[chipmunkmod] could not remove the attestation listener", error);
+    }
+  }
+  verifier.client = null;
+  verifier.listener = null;
+  verifier.started = false;
+  verifier.handshaked = false;
+  verifier.registered = false;
+};
+var verifierBind = (client) => {
+  if (!client || typeof client.on !== "function") return false;
+  if (verifier.client === client && verifier.listener) return true;
+  verifierStop();
+  verifier.client = client;
+  verifier.listener = (packet) => {
+    void verifierOnCustomPayload(packet);
+  };
+  client.on("custom_payload", verifier.listener);
+  verifier.started = true;
+  verifier.enabled = getBoolSetting("attestationVerify", true);
+  return true;
+};
+var verifierStart = () => {
+  verifier.enabled = getBoolSetting("attestationVerify", true);
+  if (!verifier.enabled) return false;
+  const client = getBot()?._client;
+  if (!client) return false;
+  if (verifier.client !== client) verifierBind(client);
+  verifier.started = true;
+  verifierHandshake();
+  void verifierLoad();
+  return true;
+};
+var verifierOnCustomPayload = async (packet) => {
+  if (!verifier.enabled || !packet?.channel) return;
+  const data = asBytes(packet.data);
+  if (packet.channel === MINECRAFT_REGISTER) return;
+  if (packet.channel === EXTRAS_MESSAGE) return verifierOnExtrasMessage(data);
+  if (packet.channel === ATTESTATION_CHANNEL) return verifierOnBlob(data, null);
+};
+var verifierOnExtrasMessage = (data) => {
+  const inner = readString(data, 0);
+  if (!inner || inner.value !== ATTESTATION_CHANNEL) return;
+  if (inner.offset + 16 > data.length) return;
+  return verifierOnBlob(data.slice(inner.offset + 16), data.slice(inner.offset, inner.offset + 16));
+};
+var verifierOnBlob = async (data, sender) => {
+  if (!verifier.enabled || data.length < HASH_BYTES + 2) return;
+  const contentHash = data.slice(0, HASH_BYTES);
+  const payload = parsePayload(data.slice(HASH_BYTES));
+  if (!payload) {
+    if (data[HASH_BYTES] > 0) verifier.stats.undecodable++;
+    else verifier.stats.invalid++;
+    return;
+  }
+  verifier.stats.payloads++;
+  payload.sender = sender;
+  const hex = hexOf(contentHash);
+  const cached = verifier.lines.get(hex);
+  if (cached) return verifierFinish(payload, cached, hex);
+  verifier.payloads.set(hex, { payload, hex, at: Date.now() });
+};
+var lineCandidates = (text) => {
+  const clean = text.trim();
+  const candidates = /* @__PURE__ */ new Set([clean]);
+  const named = /^(?:<([A-Za-z0-9_]{3,16})>\s*|([A-Za-z0-9_]{3,16})\s*(?:›+|»+|>|:)\s*)([\s\S]+)$/.exec(clean);
+  if (named?.[3]) candidates.add(named[3].trim());
+  const arrow = clean.lastIndexOf("\u203A");
+  if (arrow !== -1) candidates.add(clean.slice(arrow + 1).replace(/^›+\s*/, "").trim());
+  return candidates;
+};
+var extractUsername = (text) => {
+  const trimmed = text.trim();
+  const bot = getBot();
+  for (const name of Object.keys(bot?.players ?? {})) {
+    if (name && trimmed.startsWith(name)) return name;
+  }
+  const named = /^(?:<([A-Za-z0-9_]{3,16})>|([A-Za-z0-9_]{3,16})\s*(?:›+|»+|>|:))/.exec(trimmed);
+  if (named) return named[1] ?? named[2] ?? "";
+  const lower = trimmed.toLowerCase();
+  for (const entry of verifier.keys.values()) {
+    for (const claim of entry.claims) {
+      if (claim && lower.includes(claim)) return claim;
+    }
+  }
+  return "";
+};
+var verifierNoteLine = (message) => {
+  if (!verifier.enabled) return;
+  let text;
+  try {
+    text = typeof message === "string" ? message : String(message ?? "");
+  } catch {
+    return;
+  }
+  if (!text) return;
+  const username = extractUsername(text);
+  const now = Date.now();
+  if (verifier.payloads.size) {
+    const suffixes = /* @__PURE__ */ new Set([text.trim()]);
+    for (let index = 0; index < text.length; index++) {
+      const suffix = text.slice(index).trim();
+      if (suffix) suffixes.add(suffix);
+    }
+    for (const suffix of suffixes) {
+      const hex = hexOf(hash16(encoder2.encode(suffix)));
+      const pending = verifier.payloads.get(hex);
+      if (!pending) continue;
+      verifier.payloads.delete(hex);
+      void verifierFinish(pending.payload, { text: suffix, username, at: now }, hex);
+    }
+  }
+  for (const candidate of lineCandidates(text)) {
+    if (!candidate) continue;
+    const hex = hexOf(hash16(encoder2.encode(candidate)));
+    verifier.lines.set(hex, { text: candidate, username, at: now });
+    const pending = verifier.payloads.get(hex);
+    if (pending) {
+      verifier.payloads.delete(hex);
+      void verifierFinish(pending.payload, { text: candidate, username, at: now }, hex);
+    }
+  }
+  verifierPrune();
+};
+var verifierPrune = () => {
+  const now = Date.now();
+  if (verifier.lines.size > LINE_LIMIT) {
+    const oldest = [...verifier.lines.entries()].sort((a, b) => a[1].at - b[1].at);
+    for (const [key] of oldest.slice(0, verifier.lines.size - LINE_LIMIT)) verifier.lines.delete(key);
+  }
+  for (const [key, entry] of verifier.payloads) {
+    if (now - entry.at > PENDING_TTL_MS) verifier.payloads.delete(key);
+  }
+  for (const [key, at] of verifier.used) {
+    if (now - at > REPLAY_TTL_MS) verifier.used.delete(key);
+  }
+};
+var verifierVerdict = async (payload, senderName) => {
+  const keyHex = hexOf(payload.keyHash);
+  if (Date.now() > payload.expiry) return { status: STATUS.EXPIRED, claimed: null };
+  const signatureId = `${keyHex}:${hexOf(payload.signature)}`;
+  if (verifier.used.has(signatureId)) return { status: STATUS.REPLAYED, claimed: null };
+  const entry = verifier.keys.get(keyHex);
+  if (!entry) return { status: STATUS.UNKNOWN_KEY, claimed: null };
+  const signed = concatBytes(payload.nonce, bigIntToBytesBE(BigInt(payload.expiry), 8), payload.message);
+  let valid = false;
+  try {
+    valid = await ed25519Verify(entry.raw, signed, payload.signature);
+  } catch {
+    valid = false;
+  }
+  if (!valid) return { status: STATUS.INVALID, claimed: null };
+  verifier.used.set(signatureId, Date.now());
+  const claimed = [...entry.claims];
+  const named = Boolean(senderName) && claimed.includes(String(senderName).toLowerCase());
+  return { status: named ? STATUS.VERIFIED : STATUS.UNCLAIMED, claimed: claimed.length ? claimed : null };
+};
+var verifierFinish = async (payload, record, hex) => {
+  if (!payload.message) payload.message = encoder2.encode(record.text);
+  const verdict = await verifierVerdict(payload, record.username);
+  const text = new TextDecoder().decode(payload.message);
+  verifier.verdicts.unshift({
+    at: Date.now(),
+    status: verdict.status,
+    text,
+    key: hexOf(payload.keyHash),
+    claimed: verdict.claimed,
+    expiry: payload.expiry,
+    senderName: record.username || null,
+    hash: hex
+  });
+  if (verifier.verdicts.length > VERDICT_LIMIT) verifier.verdicts.length = VERDICT_LIMIT;
+  const stats = verifier.stats;
+  if (verdict.status === STATUS.VERIFIED) stats.verified++;
+  else if (verdict.status === STATUS.INVALID) stats.invalid++;
+  else if (verdict.status === STATUS.UNCLAIMED) stats.unclaimed++;
+  else if (verdict.status === STATUS.UNKNOWN_KEY) stats.unknownKey++;
+  else if (verdict.status === STATUS.EXPIRED) stats.expired++;
+  else if (verdict.status === STATUS.REPLAYED) stats.replayed++;
+};
+var applyManifest = (manifest) => {
+  verifier.keys.clear();
+  const claims = manifest?.key_to_claims;
+  if (!claims || typeof claims !== "object") return;
+  for (const [encoded, names] of Object.entries(claims)) {
+    let raw;
+    try {
+      raw = base64ToBytes(String(encoded));
+    } catch {
+      continue;
+    }
+    if (raw.length !== 32) continue;
+    const hex = hexOf(hash16(raw));
+    const entry = verifier.keys.get(hex) ?? { raw, claims: /* @__PURE__ */ new Set() };
+    for (const name of Array.isArray(names) ? names : []) {
+      if (typeof name === "string" && name) entry.claims.add(name.toLowerCase());
+    }
+    verifier.keys.set(hex, entry);
+  }
+};
+var verifierLoad = async (force = false) => {
+  if (verifier.loading) return verifier.loading;
+  const url = getStringSetting("attestationManifestUrl", DEFAULT_MANIFEST_URL);
+  if (!force && verifier.keys.size && verifier.lastLoad && Date.now() - verifier.lastLoad < MANIFEST_TTL_MS) {
+    return verifier.keys.size;
+  }
+  verifier.loading = (async () => {
+    let cached = null;
+    try {
+      const raw = storageGet(MANIFEST_STORAGE_KEY);
+      if (raw) cached = JSON.parse(raw);
+    } catch {
+      cached = null;
+    }
+    let manifest = null;
+    try {
+      const response = await fetch(url, { cache: "no-store" });
+      if (!response.ok) throw new Error(`${response.status} ${response.statusText}`);
+      manifest = await response.json();
+      storageSet(MANIFEST_STORAGE_KEY, JSON.stringify({ url, at: Date.now(), manifest }));
+    } catch (error) {
+      if (cached?.url === url && cached.manifest) {
+        manifest = cached.manifest;
+        console.warn("[chipmunkmod] using the cached attestation manifest:", error?.message ?? error);
+      } else {
+        console.warn("[chipmunkmod] could not load the attestation manifest:", error?.message ?? error);
+      }
+    }
+    applyManifest(manifest);
+    return verifier.keys.size;
+  })().finally(() => {
+    verifier.loading = null;
+    verifier.lastLoad = Date.now();
+  });
+  return verifier.loading;
+};
+var verifierSummary = () => ({
+  enabled: verifier.enabled,
+  started: verifier.started,
+  handshaked: verifier.handshaked,
+  registered: verifier.registered,
+  keys: verifier.keys.size,
+  loadedAt: verifier.lastLoad,
+  pending: verifier.payloads.size,
+  ...verifier.stats
+});
+var verifierRecentFor = (name, limit = 4) => {
+  const key = String(name || "").toLowerCase();
+  if (!key) return [];
+  return verifier.verdicts.filter((record) => (record.claimed || []).includes(key) || record.senderName?.toLowerCase() === key).slice(0, limit);
+};
+var verifierKeys = (filter = "") => {
+  const needle = filter.trim().toLowerCase();
+  return [...verifier.keys.entries()].map(([hex, entry]) => ({ hex, claims: [...entry.claims] })).filter((entry) => !needle || entry.claims.some((name) => name.includes(needle)) || entry.hex.includes(needle));
+};
+var verifierManifestUrl = () => getStringSetting("attestationManifestUrl", DEFAULT_MANIFEST_URL);
 
 // chipmunk.chipmunkmod/src/suggestions.js
 var BOT_SELECTOR_ID = "chomens_bot_selector";
@@ -2480,6 +2907,7 @@ var addBotListener = (bot, event, handler) => {
   state.listeners.push({ bot, event, handler });
 };
 var onChatMessage = (message) => {
+  verifierNoteLine(message);
   stripAttestationFromMessage(message);
   const text = String(message ?? "");
   if (!text) return;
@@ -2495,6 +2923,7 @@ var onChatMessage = (message) => {
   else if (/you are no longer a server operator|you are no longer op/i.test(text)) state.opKnown = false;
 };
 var onBotEnd = () => {
+  verifierStop();
   stopRainbowName();
   stopMusic();
   coreStop();
@@ -2548,6 +2977,7 @@ var detachFromBot = () => {
     }
   }
   state.clientListeners = [];
+  verifierStop();
   const bot = state.attachedBot;
   if (bot) uninstallTabComplete(bot);
   if (bot) uninstallMessageFilter(bot);
@@ -2565,6 +2995,8 @@ var attachToBot = (bot) => {
   installMessageFilter(bot);
   addBotListener(bot, "chipmunkmod:message", onChatMessage);
   addBotListener(bot, "chipmunkmod:message", handleSuggestionsMessage);
+  addBotListener(bot, "spawn", verifierStart);
+  addBotListener(bot, "game", verifierStart);
   addBotListener(bot, "actionBar", handleActionBar);
   addBotListener(bot, "end", onBotEnd);
   addBotListener(bot, "physicsTick", coreResetIfNeeded);
@@ -2587,8 +3019,48 @@ var attachToBot = (bot) => {
 };
 
 // chipmunk.chipmunkmod/src/commands/attest.js
+var VERDICT_COLOURS = {
+  [STATUS.VERIFIED]: "green",
+  [STATUS.UNCLAIMED]: "yellow",
+  [STATUS.UNKNOWN_KEY]: "gold",
+  [STATUS.INVALID]: "red",
+  [STATUS.EXPIRED]: "red",
+  [STATUS.REPLAYED]: "red"
+};
+var ago = (ms) => {
+  if (!ms) return "never";
+  const seconds = Math.max(0, Math.round((Date.now() - ms) / 1e3));
+  if (seconds < 90) return `${seconds}s ago`;
+  const minutes = Math.round(seconds / 60);
+  return minutes < 90 ? `${minutes}m ago` : `${Math.round(minutes / 60)}h ago`;
+};
+var verdictLine = (record) => {
+  const who = record.claimed?.length ? record.claimed[0] : "nobody";
+  const text = record.text.length > 70 ? `${record.text.slice(0, 70)}...` : record.text;
+  return { text: `${record.status} (${who}) ${ago(record.at)}: ${text}`, color: VERDICT_COLOURS[record.status] ?? "gray" };
+};
+var printVerifierSummary = () => {
+  const summary = verifierSummary();
+  printChat(`Attestation verification: ${summary.enabled ? "on" : "off"}`);
+  printChat({
+    text: `Channel: chat-attestation/v1:stream, ${summary.registered ? "registered" : "not registered"} | manifest keys: ${summary.keys} (loaded ${ago(summary.loadedAt)})`,
+    color: "gray"
+  });
+  printChat({
+    text: `Payloads: ${summary.payloads} | verified ${summary.verified} | unclaimed ${summary.unclaimed} | unknown key ${summary.unknownKey} | invalid ${summary.invalid} | expired ${summary.expired} | replayed ${summary.replayed} | unreadable ${summary.undecodable}`,
+    color: "gray"
+  });
+  if (!summary.handshaked) {
+    printChat({ text: "The extras channels were not registered on this connection, so nothing can be relayed.", color: "red" });
+  } else if (!summary.payloads) {
+    printChat({ text: "Channel registered, but this server relays no payloads: every line is unsigned here.", color: "gray" });
+  } else if (summary.keys && summary.verified === 0) {
+    printChat({ text: "Payloads arrive but none verify: the manifest does not carry these keys.", color: "yellow" });
+  }
+  printChat({ text: `Manifest: ${verifierManifestUrl()}`, color: "gray" });
+};
 var registerAttestCommand = () => {
-  registerCommand("attest", ".attest [status|enable|disable|key <base64>|reset]", "Sign your chat like chat-attestation does", async (raw) => {
+  registerCommand("attest", ".attest [status|enable|disable|key <base64>|reset|verify [player]|keys [filter]|reload|manifest <url>]", "Sign your chat, and check other players' signatures", async (raw) => {
     const [subcommand, ...rest] = raw.trim().split(/\s+/);
     switch ((subcommand || "status").toLowerCase()) {
       case "status": {
@@ -2627,8 +3099,42 @@ var registerAttestCommand = () => {
         const attestation = await getAttestation();
         return printChat({ text: `Generated a new attestation key: ${bytesToBase64(attestation.publicKey)}`, color: "green" });
       }
+      case "verify": {
+        const name = rest.join(" ").trim();
+        if (!name) return printVerifierSummary();
+        const records = verifierRecentFor(name);
+        if (!records.length) {
+          return printChat({ text: `No signed lines from ${name} yet. .attest verify shows the counters.`, color: "gray" });
+        }
+        printChat(`Signed lines from ${name}:`);
+        for (const record of records) printChat(verdictLine(record));
+        return;
+      }
+      case "keys": {
+        const keys = verifierKeys(rest.join(" "));
+        if (!keys.length) {
+          return printChat({ text: "No manifest keys loaded. .attest reload fetches them.", color: "gray" });
+        }
+        printChat(`Manifest keys (${keys.length}):`);
+        for (const entry of keys.slice(0, 12)) {
+          printChat({ text: `${entry.hex.slice(0, 8)} ${entry.claims.join(", ") || "(no name claimed)"}`, color: "aqua" });
+        }
+        if (keys.length > 12) printChat({ text: `... and ${keys.length - 12} more`, color: "gray" });
+        return;
+      }
+      case "reload": {
+        const loaded = await verifierLoad(true);
+        return printChat(loaded ? `Reloaded ${loaded} key(s) from ${verifierManifestUrl()}` : "No manifest could be read");
+      }
+      case "manifest": {
+        const url = rest.join(" ").trim();
+        if (!url) return printChat({ text: `Manifest: ${verifierManifestUrl()}`, color: "gray" });
+        state.settings.attestationManifestUrl = url;
+        const loaded = await verifierLoad(true);
+        return printChat(loaded ? `Reloaded ${loaded} key(s) from ${url}` : `Could not read ${url}`);
+      }
       default:
-        return printError("Usage: .attest [status|enable|disable|key <base64>|reset]");
+        return printError("Usage: .attest [status|enable|disable|key <base64>|reset|verify [player]|keys [filter]|reload|manifest <url>]");
     }
   });
 };
@@ -3161,9 +3667,9 @@ var md52 = (bytes) => {
 };
 
 // chipmunk.chipmunkmod/src/uuid.js
-var encoder2 = new TextEncoder();
+var encoder3 = new TextEncoder();
 var offlineUuid = (name) => {
-  const digest = md52(encoder2.encode(`OfflinePlayer:${name}`));
+  const digest = md52(encoder3.encode(`OfflinePlayer:${name}`));
   digest[6] = digest[6] & 15 | 48;
   digest[8] = digest[8] & 63 | 128;
   const hex = Array.from(digest, (byte) => byte.toString(16).padStart(2, "0")).join("");

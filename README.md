@@ -50,6 +50,8 @@ All commands run locally in the browser; only the ones that need the server send
 | `.rainbowname setName <name>` | Change the rainbow display name |
 | `.validate <bot> <command>` | Send a hash-signed bot command |
 | `.attest [status\|enable\|disable\|key <base64>\|reset]` | Chat attestation (see below) |
+| `.attest verify [player]` | Signature verdicts: verified, unclaimed, unknown key, invalid, expired, replayed |
+| `.attest keys [filter]` / `.attest reload` / `.attest manifest <url>` | The key manifest that turns a key into a name |
 | `.eval <javascript>` | Evaluate JavaScript with `bot` in scope |
 | `.item <item> [count]` | Replace your held item |
 | `.sit [player\|stop]` | Sit on an invisible interaction entity (needs op) |
@@ -98,6 +100,8 @@ become chat commands behind SkiBot's own `c.` prefix (configurable), and its set
 | `c.validate chomens\|nitoribot <command>` | Send a hash-signed bot command |
 | `c.suggestions [status\|request]` | The ChomeNS bot's command list |
 | `c.attest [status\|enable\|disable\|key <base64>\|reset]` | Chat attestation (see below) |
+| `c.attest verify [player]` | Signature verdicts for other players' lines |
+| `c.attest keys [filter]` / `.attest reload` / `c.attest manifest <url>` | The key manifest |
 
 **Self care** is `SelfcareModule`: once a second it re-applies the first thing the server forgot, in
 SkiBot's order — op, gamemode, mute, CommandSpy, username, prefix, nickname, god — using the same
@@ -144,10 +148,21 @@ attestation* setting does the same). The seed lives in `localStorage` under
 stays yours whichever of the two you install; **enable attestation in only one of them**, or a
 message would carry two signatures.
 
+**Checking other players** is ported from `My-new-repo`'s receiver: on join the mod registers the
+extras channels and `chat-attestation/v1:stream`, parses the relayed payloads (`extras:message` =
+channel, sender UUID, content hash + signature + key hash + nonce + expiry), and checks them against
+the key manifest that maps signing keys to the names they claim (`https://optmstc.dev/key-manifest-v1.json`
+by default, configurable in the settings). `c.attest verify` shows the counters and the channel
+state, `c.attest verify <player>` lists that player's newest verdicts, `c.attest keys [filter]` lists
+the manifest, `c.attest reload` refetches it and `c.attest manifest <url>` points at another one. A
+verdict is `verified` only when the signature is valid and the key claims the name on the line;
+otherwise it is `valid-but-unclaimed`, `unknown-key`, `invalid-signature`, `expired` or `replayed`.
+
 Both ports share chat-attestation's limits: the server has to run the extras messaging plugin (the
-transport messaging-lib uses on Kaboom servers), messages are always sent uncompressed, and there is
-no verification of incoming attested messages — only the best-effort removal of the `$$…$$<payload>`
-wrapper from lines other clients send.
+transport messaging-lib uses on Kaboom servers), messages are always sent uncompressed, a compressed
+incoming payload is reported as unreadable because a browser has no zstd, the manifest fetch needs
+CORS (the last good copy is cached in `localStorage` and reused), and messages without a signature
+are simply unsigned.
 
 Not ported: the proxy list and the polling console (MCraft owns the connection and ships a settings
 panel) and `itemRefill`.
@@ -184,10 +199,41 @@ Limits, because MCraft is not a Fabric client:
   server without it the message still goes out, just unattested, and the mod says so once.
 * Messages without compression are always sent: chat-attestation only compresses past its inline
   budget, which does not apply here. Compression (zstd) is not implemented.
-* There is no verification of *incoming* attested messages: MCraft's chat has no hook to re-render a
-  line, so this cannot add the "verified by …" tag or check manifests. The mod does strip the
-  `$$…$$<payload>` wrapper from incoming lines when it can (best effort), for other clients that
-  still use chat-attestation's inline fallback; that includes the `unsigned` copy MCraft renders.
+### Verifying other players
+
+`.attest verify` is the receiving half, ported from `My-new-repo`'s `src/attest.js`. On join the mod
+registers the extras channels with the proxy (`minecraft:register`), then `extras:register` for
+`chat-attestation/v1:stream`, so the plugin relays the payloads it already forwards:
+`extras:message` = the channel name, the sender's UUID, then
+`[1B compressed length][zstd message][64B signature][16B key hash][2B nonce][8B expiry]`. The
+signature covers nonce, expiry and the message, and the relay files the blob under a 16-byte
+SHA3-224 hash of the chat text, so a payload is tied to the exact line it belongs to.
+
+A signature is checked against the published manifest (`key_to_claims`, base64 raw Ed25519 keys to
+the names they claim; `https://optmstc.dev/key-manifest-v1.json` by default, and the
+*Attestation key manifest URL* setting). The answer is deliberately split, because a key that
+produces a valid signature still says nothing about the name unless the manifest claims it:
+
+* `verified` — signature valid and the key's manifest claim is the player whose line it is;
+* `valid-but-unclaimed` — valid signature, key in the manifest, but it claims another name;
+* `unknown-key` — valid or not, the manifest does not carry this key;
+* `invalid-signature`, `expired` (past the payload's 10-second expiry), `replayed` (the same
+  signature seen twice).
+
+`.attest verify <player>` lists that player's newest verdicts, `.attest keys [filter]` lists the
+manifest, `.attest reload` refetches it and `.attest manifest <url>` points at another one. Lines
+are cached by content hash, so a payload that arrives before its line is matched when the line
+arrives, and custom chat formats are handled by also hashing the message body after the usual
+`Name › ` / `<Name>` / `Name: ` decorations. A line with no signature is simply unsigned - that is the
+answer on servers without the extras plugin, not an error.
+
+Limits: the browser has no zstd, so a compressed payload is counted as unreadable instead of
+invalid, and the manifest fetch needs CORS (the last good copy is cached in `localStorage` under
+`chipmunkmod:attestation-manifest` and reused when the fetch fails). Verification is on by default;
+the *Verify others' attestations* setting turns the channel registration off. Because MCraft has no
+hook to re-render a chat line, verdicts are reported by command rather than as a "verified by …" tag
+on the message itself; the `$$…$$<payload>` wrapper is still stripped from incoming lines when it is
+there, best effort.
 * `.say` and the bot validation commands are not attested — chat-attestation only signs chat you send
   normally, and so does this.
 

@@ -35,14 +35,16 @@ globalThis.bot = {
 
 const defaultCommands = ['.help', '.help cloop', '.prefix !', '!prefix .', '.say hello', '.cloop list', '.selfcare op true', '.customchat enabled true',
   '.attest status', '.music status', '.core status', '.sit', '.sit stop', '.rtp', '.uuid', '.uuid tester',
-  '.validate hbot say hi', '.nonexistent', 'hello &cworld https://example.com']
+  '.validate hbot say hi', '.attest verify', '.attest keys', '.attest verify tester',
+  '.nonexistent', 'hello &cworld https://example.com']
 
 // Each mod has its own prefix (SkiBot keeps its `c.` console prefix).
 const commandSets = {
   'parker2991.skidbot': ['c.help', 'c.help cloop', 'c.prefix c.', 'c.echo hello', 'c.cloop add 5000 say hi', 'c.cloop list',
     'c.cloop remove 0', 'c.cloop clear', 'c.selfcare op false', 'c.selfcare gamemode true', 'c.selfcare nope',
     'c.core', 'c.core say hi', 'c.rc', 'c.validate chomens say hi', 'c.validate nitoribot', 'c.suggestions status',
-    'c.attest status', 'c.attest enable', 'c.attest disable', 'c.nonexistent', 'c.prefix c.'],
+    'c.attest status', 'c.attest enable', 'c.attest disable', 'c.attest verify', 'c.attest keys', 'c.attest verify tester',
+    'c.nonexistent', 'c.prefix c.'],
 }
 
 let failed = false

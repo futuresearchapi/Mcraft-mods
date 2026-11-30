@@ -1,5 +1,6 @@
 //@ts-check
 import { sendAttestedChat, stripAttestationFromMessage } from './attestation.js'
+import { verifierNoteLine, verifierStart, verifierStop } from './attestationVerify.js'
 import { installMessageFilter, uninstallMessageFilter } from './chatFilter.js'
 import { coreInit, coreMove, coreStop } from './commandCore.js'
 import { runClientCommand } from './commands/registry.js'
@@ -50,6 +51,8 @@ const messageText = (message) => {
 /** `ChatModule` + the self care modules watch the server's own lines. */
 /** @param {any} message */
 const onChatMessage = (message) => {
+  // Verify before stripping: the inline `$$…$$` wrapper is still there.
+  verifierNoteLine(message)
   stripAttestationFromMessage(message)
   trackSelfCareMessage(messageText(message))
   handleSuggestionsMessage(message)
@@ -77,6 +80,7 @@ const onGame = () => {
 }
 
 const onBotEnd = () => {
+  verifierStop()
   coreStop()
   selfCareCleanup()
   clearLoops()
@@ -131,6 +135,8 @@ export const detachFromBot = () => {
   }
   state.clientListeners = []
 
+  verifierStop()
+
   const bot = state.attachedBot
   if (bot) uninstallTabComplete(bot)
   if (bot) uninstallMessageFilter(bot)
@@ -153,6 +159,8 @@ export const attachToBot = (bot) => {
   installMessageFilter(bot)
 
   addBotListener(bot, 'skidbot:message', onChatMessage)
+  addBotListener(bot, 'spawn', verifierStart)
+  addBotListener(bot, 'game', verifierStart)
   addBotListener(bot, 'actionBar', handleActionBar)
   addBotListener(bot, 'playerJoined', onPlayerSeen)
   addBotListener(bot, 'playerUpdated', onPlayerSeen)

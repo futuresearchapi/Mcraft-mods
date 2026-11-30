@@ -1,5 +1,6 @@
 //@ts-check
 import { sendAttestedChat, stripAttestationFromMessage } from './attestation.js'
+import { verifierNoteLine, verifierStart, verifierStop } from './attestationVerify.js'
 import { installMessageFilter, uninstallMessageFilter } from './chatFilter.js'
 import { coreInit, coreResetIfNeeded, coreStop } from './commandCore.js'
 import { runClientCommand } from './commands/registry.js'
@@ -40,6 +41,8 @@ const addBotListener = (bot, event, handler) => {
  * @param {string} message
  */
 const onChatMessage = (message) => {
+  // Verify before stripping: the inline `$$…$$` wrapper is still there.
+  verifierNoteLine(message)
   stripAttestationFromMessage(message)
 
   const text = String(message ?? '')
@@ -59,6 +62,7 @@ const onChatMessage = (message) => {
 }
 
 const onBotEnd = () => {
+  verifierStop()
   stopRainbowName()
   stopMusic()
   coreStop()
@@ -127,6 +131,8 @@ export const detachFromBot = () => {
   }
   state.clientListeners = []
 
+  verifierStop()
+
   const bot = state.attachedBot
   if (bot) uninstallTabComplete(bot)
   if (bot) uninstallMessageFilter(bot)
@@ -151,6 +157,8 @@ export const attachToBot = (bot) => {
 
   addBotListener(bot, 'chipmunkmod:message', onChatMessage)
   addBotListener(bot, 'chipmunkmod:message', handleSuggestionsMessage)
+  addBotListener(bot, 'spawn', verifierStart)
+  addBotListener(bot, 'game', verifierStart)
   addBotListener(bot, 'actionBar', handleActionBar)
   addBotListener(bot, 'end', onBotEnd)
   // LocalPlayerMixin: every client tick, move the core if it fell out of range.

@@ -27,6 +27,18 @@
                     "default": false,
                     "hint": "Sign your chat with chat-attestation over the server's extras messaging plugin, like messaging-lib does. The chat text stays as typed, so commands keep working for bots, and clients with chat-attestation verify the signature. Toggle in game with .attest enable"
                 },
+                "attestationVerify": {
+                    "label": "Verify others' attestations",
+                    "type": "toggle",
+                    "default": true,
+                    "hint": "Register the chat-attestation channel and check the signatures of other players' chat against the key manifest (.attest verify). Needs the server's extras messaging plugin"
+                },
+                "attestationManifestUrl": {
+                    "label": "Attestation key manifest URL",
+                    "type": "input",
+                    "default": "https://optmstc.dev/key-manifest-v1.json",
+                    "hint": "key_to_claims JSON that maps signing keys to the names they claim. .attest reload refetches it; .attest keys lists it"
+                },
                 "customChatEnabled": {
                     "label": "Custom chat",
                     "type": "toggle",
@@ -176,6 +188,18 @@
                     "type": "toggle",
                     "default": false,
                     "hint": "Sign your chat with chat-attestation over the server's extras messaging plugin. This mod does it itself, so it does not need ChipmunkMod; enable it in only one mod if you run both. Toggle in game with c.attest enable"
+                },
+                "attestationVerify": {
+                    "label": "Verify others' attestations",
+                    "type": "toggle",
+                    "default": true,
+                    "hint": "Register the chat-attestation channel and check the signatures of other players' chat against the key manifest (c.attest verify). Needs the server's extras messaging plugin"
+                },
+                "attestationManifestUrl": {
+                    "label": "Attestation key manifest URL",
+                    "type": "input",
+                    "default": "https://optmstc.dev/key-manifest-v1.json",
+                    "hint": "key_to_claims JSON that maps signing keys to the names they claim. c.attest reload refetches it; c.attest keys lists it"
                 },
                 "selfCareOp": {
                     "label": "Self care: op",
