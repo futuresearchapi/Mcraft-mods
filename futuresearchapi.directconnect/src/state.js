@@ -1,11 +1,8 @@
 //@ts-check
-// Shared runtime state for the mod, plus a one-line subscription the overlay uses.
+// Shared runtime state for the mod, plus the one-line subscription the overlay uses.
 //
-// A plain object on purpose: the bundle has no React or valtio of its own, and the
-// mod also has to load in the node smoke test, where neither `window.mcraft` nor a
-// DOM exists. Everything here is process-local.
-
-/** @typedef {'off' | 'checking' | 'connected' | 'disconnected' | 'unreachable'} Phase */
+// A plain object on purpose: the bundle has no React of its own, and the mod also has
+// to load in the node smoke test, where there is no DOM.
 
 export const state = {
   active: false,
@@ -13,19 +10,16 @@ export const state = {
   mod: null,
   /** MCraft's settings proxy for this mod; the loader persists writes to it */
   settings: null,
-  /** bumped when the settings proxy changes, so the overlay re-renders */
+  /** bumped when a setting changes, so the overlay re-renders */
   settingsVersion: 0,
-  /** @type {Phase} */
-  phase: 'off',
-  endpoint: '',
-  exitIp: '',
-  country: '',
-  countryCode: '',
+  /** 'idle' | 'loading' | 'ready' | 'unsupported' — the Puter.js script */
+  puter: 'idle',
+  /** the last connection this mod rerouted, as `host:port` */
+  lastTarget: '',
+  /** set when the transport cannot be used, so the panel can say why */
   error: '',
-  busy: false,
-  checkedAt: 0,
-  /** true once the lastConnectOptions hook is in place */
-  hooked: false,
+  /** true once the WebSocket patch is in place */
+  patched: false,
   /** true once the serversList overlay is registered */
   registered: false,
   /** cleanup callbacks collected during activation */
@@ -40,20 +34,16 @@ export const subscribe = (listener) => {
   return () => listeners.delete(listener)
 }
 
-const notify = () => {
+/** @param {Record<string, any>} patch */
+export const setState = (patch) => {
+  Object.assign(state, patch)
   for (const listener of [...listeners]) {
     try {
       listener()
     } catch (error) {
-      console.warn('[tortransport] overlay listener failed', error)
+      console.warn('[directconnect] overlay listener failed', error)
     }
   }
-}
-
-/** @param {Record<string, any>} patch */
-export const setState = (patch) => {
-  Object.assign(state, patch)
-  notify()
 }
 
 /** Read one of this mod's settings, tolerating a missing settings proxy. */

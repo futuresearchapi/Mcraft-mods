@@ -9,9 +9,9 @@ the browser. Three of them port Java client mods; the fourth is written for MCra
   kaboom.pw, ported as **SkidBot**;
 * [Kaboom Server List](https://code.chipmunk.land/opt/kaboom-server-list-mod) — OptimisticDev's
   Fabric mod that puts Kaboom's public server list in the multiplayer screen;
-* **Tor Transport** — a panel on the multiplayer screen that sends the next connection through a
-  Tor egress proxy, with a new circuit on demand and a preferred exit location (see
-  [Tor Transport](#tor-transport)).
+* **Direct Connect** — a panel on the multiplayer screen that connects you to a server over a real
+  TCP socket instead of MCraft's proxy, with nothing to configure (see
+  [Direct Connect](#direct-connect)).
 
 Layout follows the [mcraft-client-mods](https://github.com/zardoy/mcraft-client-mods) template:
 one folder per package, sources in `src/`, `mainUnstable.js` built from them, and an
@@ -28,7 +28,7 @@ parker2991.skidbot/
 optmstc.kaboomserverlist/
   src/
   mainUnstable.js
-futuresearchapi.tortransport/
+futuresearchapi.directconnect/
   src/
   mainUnstable.js
 ```
@@ -37,12 +37,11 @@ futuresearchapi.tortransport/
 
 1. Open MCraft, go to the **Mods** page.
 2. **Add repository** and enter `futuresearchapi/Mcraft-mods`.
-3. Install and enable **ChipmunkMod**, **SkidBot**, **Kaboom Server List** and **Tor Transport**, or
+3. Install and enable **ChipmunkMod**, **SkidBot**, **Kaboom Server List** and **Direct Connect**, or
    any combination.
 
 The ports activate on every server you join. Each mod's settings (prefix, chat format, self care
-toggles, attestation, bot keys, Tor proxy) appear in its settings panel and are stored with the other
-MCraft options.
+toggles, attestation, bot keys, direct connections) are kept with the other MCraft options.
 
 ## ChipmunkMod
 
@@ -515,46 +514,47 @@ server). Servers that are listed by IP address work the same way: `Blackbox` at 
 joins as `?ip=91.99.119.210`, and `.ksl join` also takes an address that is not in the list at all -
 a domain or a raw IP, with or without a port.
 
-## Tor Transport
+## Direct Connect
 
-The `futuresearchapi.tortransport` package sends server connections through a Tor egress
-proxy. It is the one package here that is not a port: MCraft's multiplayer screen exposes
-an injectable UI place, so this is a React panel on that screen with no chat commands at
-all.
+The `futuresearchapi.directconnect` package connects the client to a server through a real
+TCP socket instead of MCraft's proxy. It is the one package here that is not a port: a button
+on the multiplayer screen, nothing to configure, and no proxy of ours in the path.
 
 | Control | What it does |
 | --- | --- |
-| **Tor: on** (green) / **Tor: off** (red) | Whether the next connection is made through the Tor proxy. While it is on, the proxy in MCraft's connect options is replaced before the relay is dialled. Singleplayer, replays and direct `wss://` servers are left alone, because they have no relay to redirect. |
-| **Change IP** | A new Tor circuit. If the Tor session is not up yet it is connected first (`/tor/connect`, then `/tor/new-identity`), so the button works before you have joined anything. |
-| **Exit location** | Preferred Tor exit country, sent with `/tor/exit-location` and followed by a fresh circuit. Empty is "anywhere". |
+| **Direct: on** (green) / **Direct: off** (red) | Whether the next connection is dialled as a TCP socket. On by default. Singleplayer, replays, peer connections and `ws://` servers are left alone, since none of them uses the proxy anyway. |
 
-The panel also reports the session state and the exit node it got, or why there is none.
-The two settings behind it are *Tor proxy URL* and *Tor on*; the panel changes the same
-values, so they survive a reload.
+The panel also shows the address it last connected directly to, or what went wrong.
 
-**The Tor hop is on the relay, not in the page.** A browser cannot dial a SOCKS proxy, so
-MCraft's game connection already goes through a proxy server (the `server.js` relay in the
-client repo), and that relay has to be the thing that exits through Tor: run it where a
-SOCKS5 Tor is reachable (`torsocks node server.js`, or the same image with
-`AllProxy=socks5://127.0.0.1:9050`) so its outbound TCP to the game server goes through
-Tor. That relay also has to answer five routes on its own origin:
+**A page cannot open a TCP socket, so who does?** Not the browser and not this mod: the socket
+is [`puter.net.Socket`](https://docs.puter.com/Networking/Socket), a raw TCP socket Puter's relay
+opens on the page's behalf, with no account setup and any host and port you like. That is the part
+that makes this work out of the box — MCraft's own way of reaching a Java server is an HTTP proxy
+that dials TCP for the page, and this replaces it with a socket the page itself owns. The bytes
+still cross Puter's relay (a WebSocket carrying the Wisp protocol), because that is the only way
+out of a browser tab; there is no version of this that leaves from your own IP.
 
-| Route | Purpose |
-| --- | --- |
-| `GET /tor/status` | `{ "connected": true, "exitIp": "185.220.101.1", "country": "Netherlands", "countryCode": "NL" }` |
-| `POST /tor/connect` | Start the Tor session (same body shape) |
-| `POST /tor/disconnect` | Stop it |
-| `POST /tor/new-identity` | A new circuit (`SIGNAL NEWNYM` on the control port) |
-| `POST /tor/exit-location` | `{ "country": "NL" }`, empty for anywhere (`ExitNodes` + `StrictNodes`) |
+**How it gets into MCraft.** A `ws://`/`wss://` server is connected by MCraft wrapping a
+WebSocket in a stream (`src/mineflayer/websocket-core.ts`): it calls `new WebSocket(url)`, listens
+for `open`/`message`/`close`/`error` and sends bytes with `send`. The mod rewrites the
+connection's `server` to a direct URL of its own
+(`wss://direct.puter.invalid/?target=host:port`, read from `window.lastConnectOptions` before
+MCraft parses it) and patches `window.WebSocket` so that **only that URL** returns a Puter socket
+with the same events and methods. MCraft's own WebSockets, and every other socket on the page, are
+untouched, and `deactivate` puts both globals back. Because MCraft already treats such a server as
+direct, it never selects a proxy and never calls `setProxy`.
 
-Set that relay's URL in the mod's *Tor proxy URL* setting. Without one the panel says so
-rather than pretending to be on Tor, and an unreachable relay is reported as unreachable.
-Turning Tor off does not drop a session someone is playing on: the session is shut down
-only when you are not on a server.
+What it does not do: put the real address in connect history (`saveServerToHistory` is turned off
+for those connections so the history is not full of this mod's URLs), or touch connections MCraft
+makes itself, like singleplayer and replays.
 
-What the mod touches in MCraft: the `proxy` field of the connect options MCraft publishes
-on `window.lastConnectOptions` at the start of a connection, and only while Tor is on.
-`deactivate` restores that property and deletes the injected panel.
+**What to expect.** Puter.js is loaded from `https://js.puter.com/v2/` the first time the mod
+starts (MCraft pages do not ship it), and the first socket may open Puter's sign-in window. Free
+use is rate limited (a handful of relay tokens per minute, see
+[the quotas](https://docs.puter.com/rate-limits-and-quotas)), which covers joining a server and its
+version ping, but not a reconnect loop. Latency is Puter's relay plus the game server: noticeably
+more than MCraft's regional proxies, so this is for servers the proxy list cannot reach rather than
+for competitive play. `Direct: off` puts every connection back on MCraft's proxy immediately.
 
 ## Development
 

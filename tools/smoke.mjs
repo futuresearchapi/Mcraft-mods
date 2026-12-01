@@ -41,7 +41,7 @@ const defaultCommands = ['.help', '.help cloop', '.prefix !', '!prefix .', '.say
 // Each mod has its own prefix (SkiBot keeps its `c.` console prefix).
 const commandSets = {
   // UI-only mod: it has no chat commands, so there is nothing for the fake bot to answer.
-  'futuresearchapi.tortransport': [],
+  'futuresearchapi.directconnect': [],
   'optmstc.kaboomserverlist': ['.ksl', '.ksl status', '.ksl list 3', '.ksl search kaboom', '.ksl join 0', '.ksl join 91.99.119.210', '.ksl join norat.pw:25565',
     '.ksl refresh', '.ksl ui', '.ksl help', '.nonexistent'],
   'meteordevelopment.meteorclient': ['.help', '.modules', '.modules movement', '.modules search aura',
