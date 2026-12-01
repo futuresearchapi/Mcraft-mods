@@ -308,21 +308,6 @@
                     "hint": "Ask Mojang's session server for the name behind a server owner's UUID. Browsers usually block that response, so owners then show as ???"
                 }
             }
-        },
-        {
-            "name": "futuresearchapi.directconnect",
-            "version": "0.1.2",
-            "scriptMainUnstable": true,
-            "description": "Direct Connect for MCraft: connects the client to a server through a real TCP socket instead of MCraft's proxy, from a panel on the multiplayer screen",
-            "author": "futuresearchapi",
-            "settings": {
-                "directEnabled": {
-                    "label": "Direct connections",
-                    "type": "toggle",
-                    "default": true,
-                    "hint": "Connect through a real TCP socket instead of MCraft's proxy. The Direct button on the multiplayer screen changes the same setting"
-                }
-            }
         }
     ]
 }
