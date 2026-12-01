@@ -4,7 +4,7 @@
     "packages": [
         {
             "name": "chipmunk.chipmunkmod",
-            "version": "0.8.8",
+            "version": "0.8.9",
             "scriptMainUnstable": true,
             "description": "ChipmunkMod for MCraft: command core, client commands, custom chat, rainbow name, self care, command loops and bot validation",
             "author": "futuresearchapi",
@@ -160,7 +160,7 @@
         },
         {
             "name": "parker2991.skidbot",
-            "version": "0.1.6",
+            "version": "0.1.7",
             "scriptMainUnstable": true,
             "description": "SkidBot for MCraft: self care, command core, command loops, bot validation, chat attestation and bot command suggestions",
             "author": "futuresearchapi",
@@ -278,7 +278,7 @@
         },
         {
             "name": "optmstc.kaboomserverlist",
-            "version": "0.1.6",
+            "version": "0.1.7",
             "scriptMainUnstable": true,
             "description": "Kaboom Server List for MCraft: Kaboom's public server list in game, most players first, with one-click join",
             "author": "futuresearchapi",
@@ -311,7 +311,7 @@
         },
         {
             "name": "futuresearchapi.directconnect",
-            "version": "0.1.0",
+            "version": "0.1.1",
             "scriptMainUnstable": true,
             "description": "Direct Connect for MCraft: connects the client to a server through a real TCP socket instead of MCraft's proxy, from a panel on the multiplayer screen",
             "author": "futuresearchapi",
