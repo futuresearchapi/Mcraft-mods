@@ -308,6 +308,33 @@
                     "hint": "Ask Mojang's session server for the name behind a server owner's UUID. Browsers usually block that response, so owners then show as ???"
                 }
             }
+        },
+        {
+            "name": "futuresearchapi.tortransport",
+            "version": "0.1.0",
+            "scriptMainUnstable": true,
+            "description": "Tor Transport for MCraft: a panel on the multiplayer screen that sends your next connection through a Tor egress proxy, with a new circuit on demand and a preferred exit location",
+            "author": "futuresearchapi",
+            "settings": {
+                "torEndpoint": {
+                    "label": "Tor proxy URL",
+                    "type": "input",
+                    "default": "",
+                    "hint": "The MCraft proxy this mod connects through: one whose outbound TCP goes through Tor and that answers /tor/status, /tor/connect, /tor/disconnect, /tor/new-identity and /tor/exit-location. Leave empty to keep Tor off"
+                },
+                "torEnabled": {
+                    "label": "Tor on",
+                    "type": "toggle",
+                    "default": false,
+                    "hint": "Send the next connection through the Tor proxy. The Tor button on the multiplayer screen changes the same setting"
+                },
+                "torExitCountry": {
+                    "label": "Exit location",
+                    "type": "input",
+                    "default": "",
+                    "hint": "Preferred Tor exit country as an ISO code, e.g. NL. Empty means anywhere. The picker on the multiplayer screen changes the same setting"
+                }
+            }
         }
     ]
 }

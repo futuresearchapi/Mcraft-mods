@@ -40,6 +40,8 @@ const defaultCommands = ['.help', '.help cloop', '.prefix !', '!prefix .', '.say
 
 // Each mod has its own prefix (SkiBot keeps its `c.` console prefix).
 const commandSets = {
+  // UI-only mod: it has no chat commands, so there is nothing for the fake bot to answer.
+  'futuresearchapi.tortransport': [],
   'optmstc.kaboomserverlist': ['.ksl', '.ksl status', '.ksl list 3', '.ksl search kaboom', '.ksl join 0', '.ksl join 91.99.119.210', '.ksl join norat.pw:25565',
     '.ksl refresh', '.ksl ui', '.ksl help', '.nonexistent'],
   'meteordevelopment.meteorclient': ['.help', '.modules', '.modules movement', '.modules search aura',
@@ -62,11 +64,13 @@ for (const mod of mods) {
       if (typeof module[name] !== 'function') throw new Error(`missing export "${name}"`)
     }
     module.default({ name: mod, version: '0.0.0' }, { settings: {} })
-    for (const command of commandSets[mod] ?? defaultCommands) {
+    const commands = commandSets[mod] ?? defaultCommands
+    for (const command of commands) {
       globalThis.bot.chat(command)
       await new Promise(resolve => setTimeout(resolve, 10))
     }
-    if (emitted.length === 0) throw new Error('commands produced no local chat output')
+    // A mod with no commands (a UI-only one) legitimately prints nothing here.
+    if (commands.length && emitted.length === 0) throw new Error('commands produced no local chat output')
     module.deactivate()
     console.log(`ok  ${mod} (${emitted.length} messages)`)
   } catch (error) {
