@@ -61,6 +61,33 @@ export const createState = () => ({
     keyHash: null,
     warned: false,
   },
+  /** bridge.js: the bot command bridge (see src/bridge.js). */
+  bridge: {
+    enabled: true,
+    started: false,
+    registered: false,
+    /** @type {any} */
+    client: null,
+    /** @type {any} */
+    listener: null,
+    /** the bot said `ready`: prefixes below are captured locally */
+    active: false,
+    /** @type {string | null} */
+    id: null,
+    /** @type {any} */
+    key: null,
+    /** @type {any} */
+    previousKey: null,
+    /** @type {string[]} */
+    prefixes: [],
+    /** challenge id -> { key, prefixes }, waiting for the bot's `ready` */
+    /** @type {Map<string, { key: any, prefixes: string[] }>} */
+    pending: new Map(),
+    /** reply group -> { parts: string[], total: number, at: number } */
+    /** @type {Map<string, { parts: string[], total: number, at: number }>} */
+    chunks: new Map(),
+    warned: false,
+  },
   /** chatFilter.js: the wrapped bot.emit that hides command-set messages. */
   /** @type {{ installed: boolean, bot: any, originalEmit: any, wrappedEmit: any } | null} */
   chatFilter: null,

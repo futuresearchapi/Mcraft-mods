@@ -106,6 +106,33 @@ var createState = () => ({
     keyHash: null,
     warned: false
   },
+  /** bridge.js: the bot command bridge (see src/bridge.js). */
+  bridge: {
+    enabled: true,
+    started: false,
+    registered: false,
+    /** @type {any} */
+    client: null,
+    /** @type {any} */
+    listener: null,
+    /** the bot said `ready`: prefixes below are captured locally */
+    active: false,
+    /** @type {string | null} */
+    id: null,
+    /** @type {any} */
+    key: null,
+    /** @type {any} */
+    previousKey: null,
+    /** @type {string[]} */
+    prefixes: [],
+    /** challenge id -> { key, prefixes }, waiting for the bot's `ready` */
+    /** @type {Map<string, { key: any, prefixes: string[] }>} */
+    pending: /* @__PURE__ */ new Map(),
+    /** reply group -> { parts: string[], total: number, at: number } */
+    /** @type {Map<string, { parts: string[], total: number, at: number }>} */
+    chunks: /* @__PURE__ */ new Map(),
+    warned: false
+  },
   /** chatFilter.js: the wrapped bot.emit that hides command-set messages. */
   /** @type {{ installed: boolean, bot: any, originalEmit: any, wrappedEmit: any } | null} */
   chatFilter: null,
@@ -1173,9 +1200,9 @@ var bytesToBigIntLE = (bytes) => {
 var stripColorCodes = (text) => text.replace(/&[0-9a-fklmnorx]/gi, "");
 var encoder = new TextEncoder();
 var sha256 = async (text) => {
-  const subtle = globalThis.crypto?.subtle;
-  if (!subtle) throw new Error("SHA-256 is unavailable in this browser context");
-  const digest = await subtle.digest("SHA-256", encoder.encode(text));
+  const subtle2 = globalThis.crypto?.subtle;
+  if (!subtle2) throw new Error("SHA-256 is unavailable in this browser context");
+  const digest = await subtle2.digest("SHA-256", encoder.encode(text));
   return new Uint8Array(digest);
 };
 var md5 = (bytes) => {
@@ -1745,12 +1772,351 @@ var stripAttestationFromMessage = (jsonMsg) => {
   }
 };
 
-// chipmunk.chipmunkmod/src/attestationVerify.js
+// chipmunk.chipmunkmod/src/bridge.js
 var MINECRAFT_REGISTER = "minecraft:register";
 var EXTRAS_REGISTER = "extras:register";
 var EXTRAS_UNREGISTER = "extras:unregister";
 var EXTRAS_MESSAGE = "extras:message";
 var EXTRAS_CHANNELS = [EXTRAS_REGISTER, EXTRAS_UNREGISTER, EXTRAS_MESSAGE];
+var CONTROL_CHANNEL = "vbot/bridge/v1:control";
+var COMMANDS_CHANNEL = "vbot/bridge/v1:commands";
+var PROTOCOL = 1;
+var MOD_ID = "chipmunkmod";
+var VERSION = "0.8.10";
+var HKDF_INFO = "vbot-bridge/v1";
+var CHUNK_LIMIT = 512 * 1024;
+var encoder2 = new TextEncoder();
+var decoder = new TextDecoder();
+var encodeString = (value) => {
+  const bytes = new Uint8Array(value.length);
+  for (let index = 0; index < value.length; index++) bytes[index] = value.charCodeAt(index) & 127;
+  bytes[value.length - 1] |= 128;
+  return bytes;
+};
+var readString = (bytes, offset = 0) => {
+  const read = [];
+  for (let index = offset; index < bytes.length; index++) {
+    const byte = bytes[index];
+    read.push(byte & 127);
+    if (byte & 128) return { value: String.fromCharCode(...read), offset: index + 1 };
+    if (read.length > 255) break;
+  }
+  return null;
+};
+var asBytes = (value) => {
+  if (value instanceof Uint8Array) return new Uint8Array(value.buffer, value.byteOffset, value.byteLength);
+  if (Array.isArray(value)) return new Uint8Array(value);
+  return new Uint8Array(0);
+};
+var asBuffer = (bytes) => typeof Buffer === "undefined" ? bytes : Buffer.from(bytes);
+var concat = (...parts) => {
+  const total = parts.reduce((size, part) => size + part.length, 0);
+  const out = new Uint8Array(total);
+  let offset = 0;
+  for (const part of parts) {
+    out.set(part, offset);
+    offset += part.length;
+  }
+  return out;
+};
+var toBase64 = (bytes) => {
+  if (typeof btoa === "function") {
+    let text = "";
+    for (const byte of bytes) text += String.fromCharCode(byte);
+    return btoa(text);
+  }
+  return Buffer.from(bytes).toString("base64");
+};
+var fromBase64 = (value) => {
+  if (typeof atob === "function") {
+    const text = atob(String(value ?? ""));
+    const bytes = new Uint8Array(text.length);
+    for (let index = 0; index < text.length; index++) bytes[index] = text.charCodeAt(index);
+    return bytes;
+  }
+  return new Uint8Array(Buffer.from(String(value ?? ""), "base64"));
+};
+var sendPluginMessage = (channel, data) => {
+  const client = getBot()?._client;
+  if (!client || typeof client.write !== "function") return false;
+  try {
+    client.write("custom_payload", { channel, data: asBuffer(data) });
+    return true;
+  } catch (error) {
+    console.warn("[chipmunkmod] bridge: could not send a plugin message", error);
+    return false;
+  }
+};
+var registerChannels = () => {
+  const bridge = state?.bridge;
+  if (!bridge || !bridge.started || bridge.registered) return false;
+  bridge.registered = true;
+  sendPluginMessage(MINECRAFT_REGISTER, encoder2.encode(EXTRAS_CHANNELS.join("\0")));
+  sendPluginMessage(EXTRAS_REGISTER, encodeString(CONTROL_CHANNEL));
+  return true;
+};
+var warnOnce = (message) => {
+  if (!state?.bridge || state.bridge.warned) return;
+  state.bridge.warned = true;
+  printError(message);
+};
+var subtle = () => globalThis.crypto?.subtle ?? null;
+var createKeyPair = () => subtle().generateKey({
+  name: "ECDH",
+  namedCurve: "P-256"
+}, true, ["deriveBits"]);
+var deriveKey = async (keyPair, peerRaw, id) => {
+  const peer = await subtle().importKey("raw", peerRaw, { name: "ECDH", namedCurve: "P-256" }, false, []);
+  const shared = await subtle().deriveBits({ name: "ECDH", public: peer }, keyPair.privateKey, 256);
+  const hkdf = await subtle().importKey("raw", shared, "HKDF", false, ["deriveKey"]);
+  return subtle().deriveKey({
+    name: "HKDF",
+    hash: "SHA-256",
+    salt: encoder2.encode(String(id)),
+    info: encoder2.encode(HKDF_INFO)
+  }, hkdf, { name: "AES-GCM", length: 256 }, false, ["encrypt", "decrypt"]);
+};
+var encrypt = async (key, bytes) => {
+  const iv = globalThis.crypto.getRandomValues(new Uint8Array(12));
+  const body = new Uint8Array(await subtle().encrypt({ name: "AES-GCM", iv }, key, bytes));
+  return toBase64(concat(iv, body));
+};
+var decrypt = async (key, encoded) => {
+  const sealed = fromBase64(encoded);
+  if (sealed.length < 12 + 16) return null;
+  try {
+    const plain = await subtle().decrypt(
+      { name: "AES-GCM", iv: sealed.slice(0, 12) },
+      key,
+      sealed.slice(12)
+    );
+    return decoder.decode(plain);
+  } catch {
+    return null;
+  }
+};
+var decryptWithSession = async (session, encoded) => {
+  for (const key of [session.key, session.previousKey]) {
+    if (!key) continue;
+    const plain = await decrypt(key, encoded);
+    if (plain !== null) return plain;
+  }
+  return null;
+};
+var componentToJson = (component) => {
+  if (Array.isArray(component)) return component.map(componentToJson);
+  if (!component || typeof component !== "object") return component;
+  const out = {};
+  if (component.text !== void 0) out.text = String(component.text);
+  if (component.color) out.color = component.color;
+  for (const flag of ["bold", "italic", "underlined", "strikethrough", "obfuscated"]) {
+    if (component[flag]) out[flag] = true;
+  }
+  if (component.insertion) out.insertion = String(component.insertion);
+  if (component.click && typeof component.click.value === "string") {
+    out.clickEvent = { action: component.click.action, value: component.click.value };
+  }
+  if (component.hover && component.hover.text !== void 0) {
+    out.hoverEvent = { action: "show_text", contents: { text: String(component.hover.text) } };
+  }
+  if (Array.isArray(component.extra)) out.extra = component.extra.map(componentToJson);
+  return out;
+};
+var renderReply = (component) => {
+  if (component === null || component === void 0) return;
+  try {
+    printChat(componentToJson(component));
+  } catch (error) {
+    console.warn("[chipmunkmod] bridge: could not render a reply", error);
+  }
+};
+var collectReply = (frame, text) => {
+  const bridge = state.bridge;
+  const group = String(frame.g ?? "");
+  const total = Number(frame.n) || 1;
+  const index = Number(frame.i) || 0;
+  let entry = bridge.chunks.get(group);
+  if (!entry) {
+    entry = { parts: new Array(total), at: Date.now(), total };
+    bridge.chunks.set(group, entry);
+  }
+  entry.parts[index] = text;
+  if (entry.parts.filter((part) => typeof part === "string").length < entry.total) return;
+  bridge.chunks.delete(group);
+  const joined = entry.parts.join("");
+  if (joined.length > CHUNK_LIMIT) return;
+  try {
+    const payload = JSON.parse(joined);
+    renderReply(payload?.component);
+  } catch (error) {
+    console.warn("[chipmunkmod] bridge: could not parse a reply", error);
+  }
+};
+var pruneChunks = () => {
+  const bridge = state.bridge;
+  if (!bridge) return;
+  const now = Date.now();
+  for (const [group, entry] of bridge.chunks) {
+    if (now - entry.at > 6e4) bridge.chunks.delete(group);
+  }
+};
+var sendFrame = (frame) => sendPluginMessage(COMMANDS_CHANNEL, encoder2.encode(JSON.stringify(frame)));
+var onHello = async (frame) => {
+  const bridge = state.bridge;
+  if (!bridge || !bridge.enabled) return;
+  if (!subtle()) {
+    warnOnce("The bot bridge needs WebCrypto, which this client does not have.");
+    return;
+  }
+  const id = String(frame.id ?? "");
+  if (!id) return;
+  const prefixes = Array.isArray(frame.prefixes) ? frame.prefixes.map((prefix) => String(prefix)).filter(Boolean) : [];
+  if (!prefixes.length) return;
+  try {
+    const keyPair = await createKeyPair();
+    const raw = new Uint8Array(await subtle().exportKey("raw", keyPair.publicKey));
+    const key = await deriveKey(keyPair, fromBase64(frame.key), id);
+    bridge.pending.set(id, { key, prefixes });
+    sendFrame({
+      v: PROTOCOL,
+      t: "identify",
+      id,
+      mod: MOD_ID,
+      version: VERSION,
+      key: toBase64(raw),
+      prefixes
+    });
+  } catch (error) {
+    warnOnce(`The bot bridge handshake failed: ${error?.message ?? error}`);
+  }
+};
+var onReady = (frame) => {
+  const bridge = state.bridge;
+  if (!bridge) return;
+  const id = String(frame.id ?? "");
+  const pending = bridge.pending.get(id);
+  if (!pending) return;
+  bridge.pending.delete(id);
+  bridge.previousKey = bridge.key;
+  bridge.key = pending.key;
+  bridge.prefixes = pending.prefixes;
+  bridge.active = true;
+  bridge.id = id;
+  console.log("[chipmunkmod] bot bridge ready:", pending.prefixes.join(" "));
+};
+var onReplyFrame = async (frame) => {
+  const bridge = state.bridge;
+  if (!bridge || !bridge.active || !bridge.key) return;
+  const text = await decryptWithSession(bridge, frame.d);
+  if (text === null) return;
+  collectReply(frame, text);
+  pruneChunks();
+};
+var onControlFrame = async (frame) => {
+  if (!frame || frame.v !== PROTOCOL) return;
+  if (frame.t === "hello") return onHello(frame);
+  if (frame.t === "ready") return onReady(frame);
+  if (frame.t === "reply") return onReplyFrame(frame);
+};
+var onCustomPayload = (packet) => {
+  const bridge = state?.bridge;
+  if (!bridge || !bridge.enabled || !packet?.channel) return;
+  if (packet.channel !== EXTRAS_MESSAGE) return;
+  const data = asBytes(packet.data);
+  const inner = readString(data, 0);
+  if (!inner || inner.value !== CONTROL_CHANNEL) return;
+  let frame;
+  try {
+    frame = JSON.parse(decoder.decode(data.slice(inner.offset)));
+  } catch {
+    return;
+  }
+  void onControlFrame(frame);
+};
+var bridgeBind = (client) => {
+  const bridge = state?.bridge;
+  if (!bridge || !client || typeof client.on !== "function") return false;
+  if (bridge.client === client && bridge.listener) return true;
+  bridgeUnbind();
+  bridge.client = client;
+  bridge.listener = (packet) => onCustomPayload(packet);
+  client.on("custom_payload", bridge.listener);
+  bridge.started = true;
+  return true;
+};
+var bridgeUnbind = () => {
+  const bridge = state?.bridge;
+  if (!bridge) return;
+  if (bridge.client && bridge.listener) {
+    try {
+      bridge.client.removeListener?.("custom_payload", bridge.listener);
+    } catch (error) {
+      console.warn("[chipmunkmod] bridge: could not remove the listener", error);
+    }
+  }
+  bridge.client = null;
+  bridge.listener = null;
+  bridge.started = false;
+  bridge.registered = false;
+};
+var bridgeStop = () => {
+  bridgeUnbind();
+  const bridge = state?.bridge;
+  if (!bridge) return;
+  bridge.active = false;
+  bridge.id = null;
+  bridge.key = null;
+  bridge.previousKey = null;
+  bridge.pending.clear();
+  bridge.chunks.clear();
+};
+var bridgeStart = () => {
+  const bridge = state?.bridge;
+  if (!bridge) return false;
+  bridge.enabled = getBoolSetting("botBridge", true);
+  if (!bridge.enabled) return false;
+  const client = getBot()?._client;
+  if (!client) return false;
+  if (bridge.client !== client) bridgeBind(client);
+  bridge.started = true;
+  registerChannels();
+  return true;
+};
+var bridgeReset = () => {
+  bridgeStop();
+  const bridge = state?.bridge;
+  if (!bridge) return;
+  bridge.warned = false;
+  bridge.prefixes = [];
+};
+var bridgeShouldIntercept = (message) => {
+  const bridge = state?.bridge;
+  if (!bridge || !bridge.active || !bridge.key) return false;
+  if (typeof message !== "string" || !message) return false;
+  if (message.startsWith("/")) return false;
+  return bridge.prefixes.some((prefix) => message.startsWith(prefix));
+};
+var bridgeSendCommand = async (message) => {
+  const bridge = state?.bridge;
+  if (!bridge || !bridge.active || !bridge.key) return false;
+  try {
+    const sealed = await encrypt(bridge.key, encoder2.encode(JSON.stringify({ text: message, at: Date.now() })));
+    if (!sealed) return false;
+    const sent = sendFrame({ v: PROTOCOL, t: "cmd", d: sealed });
+    if (!sent) warnOnce("The command could not reach the bot; is the extras plugin running?");
+    return sent;
+  } catch (error) {
+    warnOnce(`The command could not be sent to the bot: ${error?.message ?? error}`);
+    return false;
+  }
+};
+
+// chipmunk.chipmunkmod/src/attestationVerify.js
+var MINECRAFT_REGISTER2 = "minecraft:register";
+var EXTRAS_REGISTER2 = "extras:register";
+var EXTRAS_UNREGISTER2 = "extras:unregister";
+var EXTRAS_MESSAGE2 = "extras:message";
+var EXTRAS_CHANNELS2 = [EXTRAS_REGISTER2, EXTRAS_UNREGISTER2, EXTRAS_MESSAGE2];
 var DEFAULT_MANIFEST_URL = "https://optmstc.dev/key-manifest-v1.json";
 var MANIFEST_STORAGE_KEY = "chipmunkmod:attestation-manifest";
 var MANIFEST_TTL_MS = 10 * 60 * 1e3;
@@ -1799,23 +2165,23 @@ var verifier = {
     undecodable: 0
   }
 };
-var encoder2 = new TextEncoder();
+var encoder3 = new TextEncoder();
 var hexOf = (bytes) => Array.from(bytes, (byte) => byte.toString(16).padStart(2, "0")).join("");
 var hash16 = (bytes) => sha3_224(bytes).slice(0, HASH_BYTES);
-var asBytes = (value) => {
+var asBytes2 = (value) => {
   if (value instanceof Uint8Array) return new Uint8Array(value.buffer, value.byteOffset, value.byteLength);
   if (Array.isArray(value)) return new Uint8Array(value);
   return new Uint8Array(0);
 };
-var asBuffer = (bytes) => typeof Buffer === "undefined" ? bytes : Buffer.from(bytes);
-var encodeString = (value) => {
+var asBuffer2 = (bytes) => typeof Buffer === "undefined" ? bytes : Buffer.from(bytes);
+var encodeString2 = (value) => {
   const text = String(value);
   const bytes = new Uint8Array(text.length);
   for (let index = 0; index < text.length; index++) bytes[index] = text.charCodeAt(index) & 127;
   bytes[text.length - 1] |= 128;
   return bytes;
 };
-var readString = (bytes, offset = 0) => {
+var readString2 = (bytes, offset = 0) => {
   const read = [];
   for (let index = offset; index < bytes.length; index++) {
     const byte = bytes[index];
@@ -1825,7 +2191,7 @@ var readString = (bytes, offset = 0) => {
   }
   return null;
 };
-var proxyRegisterData = () => encoder2.encode(EXTRAS_CHANNELS.join("\0"));
+var proxyRegisterData = () => encoder3.encode(EXTRAS_CHANNELS2.join("\0"));
 var readUInt64BE = (bytes, offset) => {
   const view = new DataView(bytes.buffer, bytes.byteOffset + offset, 8);
   return Number(view.getBigUint64(0, false));
@@ -1848,11 +2214,11 @@ var parsePayload = (bytes) => {
   if (!Number.isFinite(expiry)) return null;
   return { message: null, signature, keyHash, nonce, expiry };
 };
-var sendPluginMessage = (channel, data) => {
+var sendPluginMessage2 = (channel, data) => {
   const client = getBot()?._client;
   if (!client || typeof client.write !== "function") return false;
   try {
-    client.write("custom_payload", { channel, data: asBuffer(data) });
+    client.write("custom_payload", { channel, data: asBuffer2(data) });
     return true;
   } catch (error) {
     console.warn("[chipmunkmod] could not send a plugin message", error);
@@ -1861,14 +2227,14 @@ var sendPluginMessage = (channel, data) => {
 };
 var verifierRegister = () => {
   if (!verifier.enabled || !verifier.handshaked) return false;
-  if (!sendPluginMessage(EXTRAS_REGISTER, encodeString(ATTESTATION_CHANNEL))) return false;
+  if (!sendPluginMessage2(EXTRAS_REGISTER2, encodeString2(ATTESTATION_CHANNEL))) return false;
   verifier.registered = true;
   return true;
 };
 var verifierHandshake = () => {
   if (!verifier.enabled || !verifier.started || verifier.handshaked) return false;
   verifier.handshaked = true;
-  sendPluginMessage(MINECRAFT_REGISTER, proxyRegisterData());
+  sendPluginMessage2(MINECRAFT_REGISTER2, proxyRegisterData());
   verifierRegister();
   return true;
 };
@@ -1912,13 +2278,13 @@ var verifierStart = () => {
 };
 var verifierOnCustomPayload = async (packet) => {
   if (!verifier.enabled || !packet?.channel) return;
-  const data = asBytes(packet.data);
-  if (packet.channel === MINECRAFT_REGISTER) return;
-  if (packet.channel === EXTRAS_MESSAGE) return verifierOnExtrasMessage(data);
+  const data = asBytes2(packet.data);
+  if (packet.channel === MINECRAFT_REGISTER2) return;
+  if (packet.channel === EXTRAS_MESSAGE2) return verifierOnExtrasMessage(data);
   if (packet.channel === ATTESTATION_CHANNEL) return verifierOnBlob(data, null);
 };
 var verifierOnExtrasMessage = (data) => {
-  const inner = readString(data, 0);
+  const inner = readString2(data, 0);
   if (!inner || inner.value !== ATTESTATION_CHANNEL) return;
   if (inner.offset + 16 > data.length) return;
   return verifierOnBlob(data.slice(inner.offset + 16), data.slice(inner.offset, inner.offset + 16));
@@ -1982,7 +2348,7 @@ var verifierNoteLine = (message) => {
       if (suffix) suffixes.add(suffix);
     }
     for (const suffix of suffixes) {
-      const hex = hexOf(hash16(encoder2.encode(suffix)));
+      const hex = hexOf(hash16(encoder3.encode(suffix)));
       const pending = verifier.payloads.get(hex);
       if (!pending) continue;
       verifier.payloads.delete(hex);
@@ -1991,7 +2357,7 @@ var verifierNoteLine = (message) => {
   }
   for (const candidate of lineCandidates(text)) {
     if (!candidate) continue;
-    const hex = hexOf(hash16(encoder2.encode(candidate)));
+    const hex = hexOf(hash16(encoder3.encode(candidate)));
     verifier.lines.set(hex, { text: candidate, username, at: now });
     const pending = verifier.payloads.get(hex);
     if (pending) {
@@ -2035,7 +2401,7 @@ var verifierVerdict = async (payload, senderName) => {
   return { status: named ? STATUS.VERIFIED : STATUS.UNCLAIMED, claimed: claimed.length ? claimed : null };
 };
 var verifierFinish = async (payload, record, hex) => {
-  if (!payload.message) payload.message = encoder2.encode(record.text);
+  if (!payload.message) payload.message = encoder3.encode(record.text);
   const verdict = await verifierVerdict(payload, record.username);
   const text = new TextDecoder().decode(payload.message);
   verifier.verdicts.unshift({
@@ -2924,6 +3290,7 @@ var onChatMessage = (message) => {
 };
 var onBotEnd = () => {
   verifierStop();
+  bridgeReset();
   stopRainbowName();
   stopMusic();
   coreStop();
@@ -2944,6 +3311,10 @@ var patchedChat = function(message, ...args) {
   if (prefix && message.startsWith(prefix)) {
     if (message.startsWith(prefix + prefix)) return state.originalChat.apply(this, [message.slice(prefix.length), ...args]);
     runClientCommand(message.slice(prefix.length));
+    return;
+  }
+  if (bridgeShouldIntercept(message)) {
+    void bridgeSendCommand(message);
     return;
   }
   if (getBoolSetting("chatAttestation", false) && !message.startsWith("/")) {
@@ -2978,6 +3349,7 @@ var detachFromBot = () => {
   }
   state.clientListeners = [];
   verifierStop();
+  bridgeReset();
   const bot = state.attachedBot;
   if (bot) uninstallTabComplete(bot);
   if (bot) uninstallMessageFilter(bot);
@@ -2997,6 +3369,12 @@ var attachToBot = (bot) => {
   addBotListener(bot, "chipmunkmod:message", handleSuggestionsMessage);
   addBotListener(bot, "spawn", verifierStart);
   addBotListener(bot, "game", verifierStart);
+  bridgeBind(bot._client);
+  addBotListener(bot, "spawn", bridgeStart);
+  addBotListener(bot, "game", bridgeStart);
+  addTimer(setInterval(() => {
+    if (!state.bridge.registered) bridgeStart();
+  }, 5e3));
   addBotListener(bot, "actionBar", handleActionBar);
   addBotListener(bot, "end", onBotEnd);
   addBotListener(bot, "physicsTick", coreResetIfNeeded);
@@ -3667,9 +4045,9 @@ var md52 = (bytes) => {
 };
 
 // chipmunk.chipmunkmod/src/uuid.js
-var encoder3 = new TextEncoder();
+var encoder4 = new TextEncoder();
 var offlineUuid = (name) => {
-  const digest = md52(encoder3.encode(`OfflinePlayer:${name}`));
+  const digest = md52(encoder4.encode(`OfflinePlayer:${name}`));
   digest[6] = digest[6] & 15 | 48;
   digest[8] = digest[8] & 63 | 128;
   const hex = Array.from(digest, (byte) => byte.toString(16).padStart(2, "0")).join("");

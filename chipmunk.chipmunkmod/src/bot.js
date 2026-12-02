@@ -1,5 +1,6 @@
 //@ts-check
 import { sendAttestedChat, stripAttestationFromMessage } from './attestation.js'
+import { bridgeBind, bridgeReset, bridgeSendCommand, bridgeShouldIntercept, bridgeStart } from './bridge.js'
 import { verifierNoteLine, verifierStart, verifierStop } from './attestationVerify.js'
 import { installMessageFilter, uninstallMessageFilter } from './chatFilter.js'
 import { coreInit, coreResetIfNeeded, coreStop } from './commandCore.js'
@@ -63,6 +64,7 @@ const onChatMessage = (message) => {
 
 const onBotEnd = () => {
   verifierStop()
+  bridgeReset()
   stopRainbowName()
   stopMusic()
   coreStop()
@@ -86,6 +88,14 @@ const patchedChat = function (message, ...args) {
   if (prefix && message.startsWith(prefix)) {
     if (message.startsWith(prefix + prefix)) return state.originalChat.apply(this, [message.slice(prefix.length), ...args])
     runClientCommand(message.slice(prefix.length))
+    return
+  }
+
+  // A bot that answered the handshake told us which of its prefixes it takes.
+  // The line goes to it over the plugin messenger, so it never appears in chat
+  // and no tellraw is needed for the answer.
+  if (bridgeShouldIntercept(message)) {
+    void bridgeSendCommand(message)
     return
   }
 
@@ -132,6 +142,7 @@ export const detachFromBot = () => {
   state.clientListeners = []
 
   verifierStop()
+  bridgeReset()
 
   const bot = state.attachedBot
   if (bot) uninstallTabComplete(bot)
@@ -159,6 +170,14 @@ export const attachToBot = (bot) => {
   addBotListener(bot, 'chipmunkmod:message', handleSuggestionsMessage)
   addBotListener(bot, 'spawn', verifierStart)
   addBotListener(bot, 'game', verifierStart)
+  // The bridge listens at attach time (a hello may arrive right after login)
+  // and registers its channel once the client is playing.
+  bridgeBind(bot._client)
+  addBotListener(bot, 'spawn', bridgeStart)
+  addBotListener(bot, 'game', bridgeStart)
+  addTimer(setInterval(() => {
+    if (!state.bridge.registered) bridgeStart()
+  }, 5000))
   addBotListener(bot, 'actionBar', handleActionBar)
   addBotListener(bot, 'end', onBotEnd)
   // LocalPlayerMixin: every client tick, move the core if it fell out of range.

@@ -27,6 +27,12 @@
                     "default": false,
                     "hint": "Sign your chat with chat-attestation over the server's extras messaging plugin, like messaging-lib does. The chat text stays as typed, so commands keep working for bots, and clients with chat-attestation verify the signature. Toggle in game with .attest enable"
                 },
+                "botBridge": {
+                    "label": "Bot command bridge",
+                    "type": "toggle",
+                    "default": true,
+                    "hint": "Answer the bot's handshake and send the commands it accepts over the extras messenger instead of chat, then print its replies locally. The bot's prefixes are learned from the handshake, so nothing is typed as chat and no tellraw is sent. Needs the bot and the server's extras plugin"
+                },
                 "attestationVerify": {
                     "label": "Verify others' attestations",
                     "type": "toggle",
